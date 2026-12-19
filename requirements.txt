@@ -11,4 +11,8 @@ trafilatura>=1.9
 ddgs>=9
 markdown>=3.5
 fastembed>=0.4
+# graphical interface (jobhunter gui)
+nicegui>=3.0
+psutil>=5.9
+ruamel.yaml>=0.18
 # optional: JavaScript rendering ->  pip install playwright && playwright install chromium

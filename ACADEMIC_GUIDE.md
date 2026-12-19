@@ -24,6 +24,7 @@
 11. [Evaluating the system](#part-11)
 12. [Ethics, law and safety](#part-12)
 13. [Limitations, future work and exercises](#part-13)
+    * 13b. [Observing a multi-agent system: the GUI's live dashboard](#part-13b)
 14. [Glossary and references](#part-14)
 
 ---
@@ -744,6 +745,38 @@ regression from panel score and match score to the observed interview rate) — 
 * ★★★ Implement community summaries over the `relations` graph and use them in `kb ask`.
 
 ---
+
+<a id="part-13b"></a>
+## Part 13b. Observing a multi-agent system: the GUI's live dashboard
+
+A multi-agent run is a long, mostly invisible process. The graphical interface (`jobhunter gui`) makes it
+observable without changing how the agents work, using the **observer pattern**:
+
+* The core code only **emits events**: `Tracer.log()` (already used for the trace file) and a small `emit()` helper
+  call every function registered in `utils.TRACE_HOOKS`; `console.log()` also feeds `utils.LOG_HOOKS`. Events
+  include `phase`, `step_start`, `agent_request`, `llm_start`, `llm_call` (with tokens), `rate_wait`,
+  `key_cooldown`, `ratelimit` (quota headers returned by the provider), `web_search`, `pages_fetched`,
+  `company_done`, `application_done`, `run_end`.
+* `gui/monitor.py` subscribes to these events and folds them into a **state snapshot** (status of each agent,
+  cumulative tokens, counters, quotas), while a separate thread samples **CPU, RAM and network** with `psutil`.
+* The browser page reads the snapshot twice per second and NiceGUI pushes only the changes over a websocket.
+
+Three design choices worth discussing in a report:
+
+1. **Loose coupling.** The pipeline does not import the GUI. Removing the GUI, or adding another observer (a
+   Prometheus exporter, a Telegram bot…), needs no change in the agents. An observer that raises an exception is
+   ignored, so monitoring can never crash a run.
+2. **Cooperative cancellation.** Python cannot safely kill a thread. The Stop button sets a flag
+   (`utils.CANCEL`); the checkpoint layer checks it before each step, and the rate-limit sleep wakes up on it.
+   The run then ends exactly like `Ctrl+C`: marked *interrupted*, resumable, nothing lost. This is only possible
+   because the workflow is cut into checkpointed steps (Part 9).
+3. **What can and cannot be measured.** Tokens are exact when the provider returns `usage`. The remaining quota is
+   exact only for providers that return rate-limit headers (Groq, OpenAI, OpenRouter, Anthropic); for others the
+   dashboard shows client-side counts against the limits *you* declare (`rpm`, `rpd`). Being explicit about the
+   source of each number is part of honest monitoring.
+
+**Exercise.** Add a cost estimate: put a price per million input/output tokens per model in `settings.yaml`,
+compute it in `Monitor.on_event("llm_call")`, and show it next to the token chart.
 
 <a id="part-14"></a>
 ## Part 14. Glossary and references

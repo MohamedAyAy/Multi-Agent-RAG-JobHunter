@@ -150,6 +150,20 @@ def write_report(pipe: "Pipeline", summary: CandidateSummary, offers: list[JobOf
         "FROM usage WHERE run_id=? GROUP BY role, target", (pipe.run_id,))]
     (out / "usage.json").write_text(json.dumps(usage, indent=2), encoding="utf-8")
 
+    # ---- machine-readable results (used by the GUI)
+    results = {
+        "run_id": pipe.run_id, "created_at": pipe.run_started, "summary": summary.model_dump(),
+        "counts": {"offers": len(offers), "passing": len(ranked), "companies": len(dossiers),
+                   "applications": len(applications)},
+        "applications": [{**app, "folder": f"applications/{slugify(app['offer']['company'])}__"
+                                           f"{slugify(app['offer']['title'])[:50]}"} for app in applications],
+        "companies": {k: d.model_dump() for k, d in dossiers.items()},
+        "ranked": ranked[:60],
+        "usage": usage,
+    }
+    (out / "results.json").write_text(json.dumps(results, indent=1, ensure_ascii=False, default=str),
+                                      encoding="utf-8")
+
     # ---- summary
     lines = [f"# Job hunt report — run `{pipe.run_id}`", "",
              f"Candidate: **{summary.full_name or 'you'}** — {summary.headline}", "",

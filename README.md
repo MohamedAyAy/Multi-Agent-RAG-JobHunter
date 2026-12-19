@@ -32,11 +32,51 @@ it is good enough. Everything the agents learn is stored in a local knowledge ba
 | `companies/<company>.md/.html` | Company dossier: overview, sector, ethics verdict, pressure, salary, PFE→hire, scam risk, red/green flags, facts with sources |
 | `offers.csv` | Every offer found, with match score and the conditions it violates |
 | `usage.json` | LLM calls and tokens per agent and model |
+| `results.json` | Everything above in one machine-readable file (used by the GUI's Results tab) |
 
 The "unseen" memory lives in `data/jobhunter.db` (plus `data/traces/<run_id>.jsonl`, a readable log of every
 agent request and answer).
 
 ---
+
+## 0. Graphical interface (new in 1.1)
+
+Everything can be done from a browser window instead of the terminal (the CLI still works exactly as before):
+
+```bash
+jobhunter gui                 # opens http://localhost:8080 in your browser
+jobhunter gui --port 8090 --no-browser      # other port / do not open a tab
+jobhunter gui --workdir ~/jobhunt            # folder that holds .env, config/, my_profile/
+```
+
+![Live dashboard during an offline demo run](docs/screenshots/gui_dashboard.png)
+
+| Tab | What you can do |
+|---|---|
+| **Dashboard** | Start a real run or the **offline demo**, resume an interrupted run, override the hyper-parameters for one run, **Stop** (takes effect after the current step, resumable). Live view of the **6 phases**, the **5 agents** (working / calling a model / waiting for quota / error, current task, model, calls, tokens in/out, cache hits, average latency), **tokens over time** and **per agent**, **CPU and RAM** of the laptop and of the app (+ network speed), **API quotas** per provider, the latest LLM calls, the workflow steps and the live log. |
+| **Settings** | **API keys** (.env, hidden fields with a show button), **models & settings** (fallback chain per agent, rate limits, search, hyper-parameters, RAG; form *or* full YAML editor with validation), **master profile** (Markdown editor with live preview, word/section counter, load from file), **conditions** (chips and text areas, or YAML), **check setup** (same as `jobhunter doctor`, optional model ping). Saves keep your YAML comments and a backup goes to `.backups/`. |
+| **Results** | Pick any run (real or demo): candidate summary and counters, ranked applications with probabilities, each **CV and cover letter rendered** (+ printable page → *Save as PDF*), the **recruiter panel** (scores per persona, scores per rewrite round, strengths/weaknesses, *claims not backed by your profile*), targeting strategy, email; **company dossiers** with coloured ethics / scam / pressure / PFE→hire badges; **all offers** in a sortable, filterable grid; summary report; token usage; **download the whole run as a zip**. |
+| **Knowledge base** | Counters, every company remembered, **ask a question** to the knowledge base (RAG Q&A), export/import knowledge packs, re-index embeddings. |
+
+| Results: recruiter panel | Settings: models and hyper-parameters |
+|---|---|
+| ![Results](docs/screenshots/gui_results.png) | ![Settings](docs/screenshots/gui_settings.png) |
+
+About the **quota** column: “requests last minute” is counted by the app against the `rpm` you set; “left today”
+appears when you set the provider's daily cap as `rpd` in Settings (free tiers change often, so the app cannot know
+it); “provider says” shows the remaining requests/tokens that **Groq, OpenAI, OpenRouter or Anthropic** return in
+their rate-limit headers after each call. **Gemini sends no such headers**, so for Gemini rely on `rpd` and on
+[AI Studio](https://aistudio.google.com/usage).
+
+Why NiceGUI: it is pure Python (no separate JavaScript project to build), renders a modern web UI (Vue/Quasar +
+ECharts + AG Grid) in your browser, and **pushes updates over a websocket**, so the dashboard changes while the
+agents work, which Streamlit's “re-run the whole script” model handles poorly. It is light (≈ 150 MB RAM for the
+whole app) and the pipeline runs in a background thread of the same process. `jobhunter gui --native` opens it in
+its own desktop window instead of a browser tab (needs `pip install -e ".[desktop]"` and, on Ubuntu,
+`sudo apt install python3-gi gir1.2-webkit2-4.1`).
+
+The GUI is meant to stay on your laptop: it listens on `127.0.0.1` only and has no login, so do not start it with
+`--host 0.0.0.0` on a network you do not trust (it shows your API keys and profile).
 
 ## 1. Should you use local models on an i5 8th gen / 16 GB / no GPU laptop?
 
@@ -117,9 +157,12 @@ xdg-open demo_output/*/SUMMARY.md     # or open it in VS Code
 
 # 5) create your own config and profile
 jobhunter init              # creates .env, config/settings.yaml, my_profile/
+
+# 6) or do steps 4-5 and everything below in the graphical interface
+jobhunter gui               # Dashboard → "Offline demo" → Start; then the Settings tab
 ```
 
-Then:
+Then (in the GUI's **Settings** tab, or with a text editor):
 
 1. Put at least one API key in **`.env`** (section 4).
 2. Replace the example in **`my_profile/master_profile.md`** with *everything* about you (education, every project
@@ -243,6 +286,7 @@ jobhunter kb import friend_pack.zip    # merge a friend's knowledge
 jobhunter kb reindex                   # after changing the embedding model
 jobhunter bench-local --model qwen3:4b # measure local LLM speed on this laptop
 jobhunter demo                         # offline end-to-end demo
+jobhunter gui                          # graphical interface (section 0)
 ```
 
 `Ctrl+C` is safe at any moment: the run is marked *interrupted* and can be resumed.
@@ -284,8 +328,15 @@ jobhunter/
   pipeline/scoring.py    heuristic probability baseline
   reporting/writer.py    Markdown/HTML/CSV reports
   kb_tools.py            Q&A, export/import
+  gui/app.py             graphical interface (NiceGUI): page layout and tabs
+  gui/monitor.py         live state of a run, built from the pipeline's events + CPU/RAM sampling
+  gui/dashboard.py       run controls and live dashboard
+  gui/settings_page.py   .env / settings.yaml / profile / conditions editors, setup check
+  gui/results.py         results viewer
+  gui/knowledge.py       knowledge-base page
+  gui/workspace.py       reading/writing your files (keeps YAML comments, makes backups)
   templates/             settings.yaml, profile and conditions examples, env.example
-tests/                   pytest suite (runs offline in ~2 s)
+tests/                   pytest suite (runs offline in ~3 s)
 ```
 
 ## 10. Troubleshooting
@@ -297,6 +348,8 @@ tests/                   pytest suite (runs offline in ~2 s)
 | Many `blocked:403` / `robots` in `data/traces/*.jsonl` | Normal for LinkedIn/Indeed: the snippet is used instead. Prefer a search API and company career pages. |
 | DuckDuckGo returns nothing | It throttles heavy use: wait, or switch to `tavily`/`brave`/`searxng`. |
 | Embedder download fails | Check your connection to huggingface.co, or temporarily set `rag.embedder: hashing`. After switching back, run `jobhunter kb reindex`. |
+| `jobhunter gui`: “address already in use” | Another program uses port 8080: `jobhunter gui --port 8090`. |
+| GUI shows “Connection lost” | The `jobhunter gui` process was stopped (closed terminal). Start it again; finished runs are on disk, an interrupted run can be resumed from the Dashboard. |
 | Invalid JSON from small local models | Expected with ≤ 4B models; the router asks the model to fix its answer up to 2 times. Use a cloud model for that role. |
 
 ## 11. Responsible use

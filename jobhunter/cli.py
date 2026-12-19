@@ -175,6 +175,23 @@ def doctor(config: Optional[Path] = ConfigOpt, ping: bool = typer.Option(False, 
                 console.print(f"[red]{role}[/]: {ex}")
 
 
+# ----------------------------------------------------------------------------- gui
+@app.command()
+def gui(
+    workdir: Path = typer.Option(Path("."), "--workdir", "-w", help="folder with .env, config/, my_profile/"),
+    host: str = typer.Option("127.0.0.1", help="0.0.0.0 to open it from another device on your network"),
+    port: int = typer.Option(8080),
+    no_browser: bool = typer.Option(False, "--no-browser", help="do not open a browser tab"),
+    native: bool = typer.Option(False, help="open in a desktop window (needs: pip install pywebview)"),
+):
+    """Open the graphical interface (settings, live dashboard, results) in your browser."""
+    try:
+        from .gui.app import main
+    except ImportError as e:
+        raise typer.BadParameter(f"GUI dependencies missing ({e}). Run: pip install -e .") from e
+    main(str(workdir), host=host, port=port, show=not no_browser, native=native)
+
+
 # ----------------------------------------------------------------------------- bench
 @app.command("bench-local")
 def bench_local(model: str = typer.Option("qwen3:4b", help="an Ollama model you pulled"),

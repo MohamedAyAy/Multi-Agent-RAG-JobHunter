@@ -24,7 +24,8 @@ from pydantic import BaseModel, ValidationError
 
 from ..config import ProviderCfg, Settings
 from ..rag.store import KnowledgeBase, sha
-from ..utils import Tracer, console
+from .. import utils
+from ..utils import Tracer, console, emit
 from .json_utils import JSONExtractionError, extract_json, schema_hint
 
 T = TypeVar("T", bound=BaseModel)
@@ -87,6 +88,24 @@ class ProviderPool:
         return None, soonest
 
 
+_RL_PREFIXES = ("x-ratelimit-", "anthropic-ratelimit-")
+
+
+def ratelimit_headers(headers: Any) -> dict[str, str]:
+    """Keep the quota headers a provider returns (Groq, OpenAI, OpenRouter, Anthropic...).
+    Examples: x-ratelimit-remaining-requests, x-ratelimit-limit-tokens, x-ratelimit-reset-requests."""
+    out: dict[str, str] = {}
+    try:
+        for k, v in headers.items():
+            lk = k.lower()
+            for pre in _RL_PREFIXES:
+                if lk.startswith(pre):
+                    out[lk[len(pre):]] = v
+    except Exception:
+        pass
+    return out
+
+
 def _retry_after(exc: Exception) -> float:
     try:
         ra = exc.response.headers.get("retry-after")  # type: ignore[attr-defined]
@@ -110,7 +129,7 @@ class LLMRouter:
         self.pools = {name: ProviderPool(name, cfg) for name, cfg in settings.llm.providers.items()}
         self._mock = None
         self._mock_factory = mock_factory
-        self.sleep = time.sleep  # injectable for tests
+        self.sleep = utils.sleep  # injectable for tests; wakes up when the GUI Stop button is pressed
 
     # ------------------------------------------------------------------ low level
     @staticmethod
@@ -132,13 +151,24 @@ class LLMRouter:
     def _call_target(self, pool: ProviderPool, ks: KeyState, model: str, messages: list[dict],
                      temperature: float, max_tokens: int, json_mode: bool, task: str) -> tuple[str, int, int]:
         if pool.name == "mock":
+            if pool.cfg.simulated_latency:
+                self.sleep(pool.cfg.simulated_latency * random.uniform(0.5, 1.5))
             text = self._mock_llm().respond(task, messages)
             return text, sum(len(m["content"]) for m in messages) // 4, len(text) // 4
         kwargs: dict[str, Any] = dict(model=model, messages=messages, temperature=temperature,
                                       max_tokens=max_tokens)
         if json_mode and pool.cfg.json_mode:
             kwargs["response_format"] = {"type": "json_object"}
-        resp = pool.client(ks.key).chat.completions.create(**kwargs)
+        completions = pool.client(ks.key).chat.completions
+        raw_api = getattr(completions, "with_raw_response", None)
+        if raw_api is not None:  # gives access to the HTTP headers (remaining quota)
+            raw = raw_api.create(**kwargs)
+            resp = raw.parse()
+            limits = ratelimit_headers(raw.headers)
+            if limits:
+                emit("ratelimit", provider=pool.name, key=ks.key[-4:], model=model, limits=limits)
+        else:
+            resp = completions.create(**kwargs)
         text = resp.choices[0].message.content or ""
         usage = getattr(resp, "usage", None)
         pt = getattr(usage, "prompt_tokens", 0) or 0
@@ -149,6 +179,7 @@ class LLMRouter:
              temperature: float | None = None, max_tokens: int | None = None, use_cache: bool = True) -> str:
         import openai
 
+        utils.check_cancel()
         temperature = self.s.llm.temperature if temperature is None else temperature
         max_tokens = max_tokens or self.s.llm.max_output_tokens
         chain = self.s.llm.roles.get(role) or self.s.llm.roles.get("orchestrator") or []
@@ -178,21 +209,26 @@ class LLMRouter:
                         soonest = min(soonest, wait)
                         break
                     t0 = time.time()
+                    emit("llm_start", role=role, task=task, target=target, provider=prov)
                     try:
                         text, pt, ct = self._call_target(pool, ks, model, messages, temperature,
                                                          max_tokens, use_json, task)
                     except openai.RateLimitError as e:
                         ks.cooldown_until = time.time() + _retry_after(e)
+                        emit("key_cooldown", provider=prov, key=ks.key[-4:], role=role,
+                             until=ks.cooldown_until, limits=ratelimit_headers(e.response.headers))
                         errors.append(f"{target}: rate limited")
                         console.log(f"[yellow]429 on {target} (key …{ks.key[-4:]}), rotating[/]")
                         continue
                     except (openai.AuthenticationError, openai.PermissionDeniedError) as e:
                         ks.dead = True
+                        emit("key_dead", provider=prov, key=ks.key[-4:], role=role, error=str(e)[:200])
                         errors.append(f"{target}: auth error {e}")
                         continue
                     except (openai.APIConnectionError, openai.APITimeoutError, openai.InternalServerError) as e:
                         failures += 1
                         errors.append(f"{target}: {type(e).__name__}")
+                        emit("llm_error", role=role, target=target, error=type(e).__name__)
                         if failures >= self.s.llm.max_retries_per_target:
                             break
                         self.sleep(min(30, 2 ** failures + random.random()))
@@ -216,8 +252,10 @@ class LLMRouter:
                     return text
             if soonest < float("inf") and time.time() + soonest <= deadline:
                 console.log(f"[yellow]All models for '{role}' busy, waiting {soonest:.0f}s[/]")
+                emit("rate_wait", role=role, seconds=round(soonest, 1))
                 self.sleep(max(0.5, soonest))
                 continue
+            emit("llm_exhausted", role=role, errors=errors[-6:])
             raise AllTargetsExhausted(f"No model available for role '{role}'. Errors: {errors[-6:]}")
 
     # ------------------------------------------------------------------ structured

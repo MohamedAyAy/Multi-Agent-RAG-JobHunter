@@ -9,9 +9,9 @@ import yaml
 from pydantic import BaseModel, Field
 
 try:  # optional: .env support
-    from dotenv import load_dotenv
+    from dotenv import find_dotenv, load_dotenv
 except ImportError:  # pragma: no cover
-    load_dotenv = None
+    load_dotenv = find_dotenv = None
 
 
 TEMPLATES = Path(__file__).parent / "templates"
@@ -24,6 +24,8 @@ class ProviderCfg(BaseModel):
     rpm: int = 0
     json_mode: bool = False
     timeout: float = 120.0
+    rpd: int = 0                     # optional daily request cap you know of (dashboard shows what is left)
+    simulated_latency: float = 0.0   # mock provider only: fake seconds per call (makes the GUI demo watchable)
 
     def resolved_keys(self) -> list[str]:
         keys = list(self.api_keys)
@@ -133,7 +135,7 @@ def _deep_update(base: dict, upd: dict) -> dict:
 
 def load_settings(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Settings:
     if load_dotenv:
-        load_dotenv(override=False)
+        load_dotenv(find_dotenv(usecwd=True), override=False)  # the .env of the current folder
     data: dict[str, Any] = {}
     candidates = [Path(path)] if path else [Path("config/settings.yaml"), Path("settings.yaml"),
                                             TEMPLATES / "settings.yaml"]

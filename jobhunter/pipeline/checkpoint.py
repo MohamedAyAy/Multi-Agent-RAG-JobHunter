@@ -15,7 +15,7 @@ import time
 from typing import Any, Callable
 
 from ..rag.store import KnowledgeBase
-from ..utils import Tracer, console
+from ..utils import Tracer, check_cancel, console, emit
 
 
 class Checkpoints:
@@ -34,10 +34,12 @@ class Checkpoints:
                          time.time()))
 
     def run(self, step: str, fn: Callable[[], Any]) -> Any:
+        check_cancel()  # the GUI Stop button takes effect between two steps
         cached = self.get(step)
         if cached is not None:
             self.tracer.log("checkpoint_skip", step=step)
             return cached
+        emit("step_start", step=step)
         console.log(f"[cyan]▶ {step}[/]")
         self.save(step, None, status="running")
         result = fn()

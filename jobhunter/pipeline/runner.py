@@ -28,7 +28,7 @@ from ..rag.retriever import Retriever, chunk_text, format_hits
 from ..rag.store import KnowledgeBase
 from ..search.fetch import Fetcher
 from ..search.providers import SearchResult, make_search
-from ..utils import Tracer, console
+from ..utils import Tracer, console, emit
 from .checkpoint import Checkpoints
 from .scoring import heuristic_probabilities
 
@@ -102,6 +102,8 @@ class Pipeline:
         with ThreadPoolExecutor(max_workers=4) as pool:
             fetched = list(pool.map(self.fetcher.fetch, [r.url for r in to_fetch]))
         pages = {f.url: f for f in fetched}
+        n_ok = sum(1 for f in fetched if f.status == "ok")
+        emit("pages_fetched", ok=n_ok, failed=len(fetched) - n_ok)
         budget_chars = self.s.rag.context_budget_tokens * 4
         per_source = max(800, budget_chars // max(1, len(results)))
         sources = []
@@ -123,6 +125,11 @@ class Pipeline:
         """RAG over the candidate's own master profile."""
         hits = self.retriever.search(query, k=k, kinds=["profile"])
         return format_hits(hits, self.s.rag.context_budget_tokens, with_source=False) or self.profile_text[:6000]
+
+    def _web_search(self, query: str, phase: str) -> list[SearchResult]:
+        results = self.search.search(query, self.s.search.results_per_query)
+        emit("web_search", query=query, phase=phase, results=len(results))
+        return results
 
     def _offers_this_run(self) -> list[JobOffer]:
         return [JobOffer.model_validate_json(r["data"]) for r in self.kb.offers(since=self.run_started)]
@@ -153,7 +160,7 @@ class Pipeline:
             queries += [q.query for q in batch.queries]
         out_feedback, new_offers = [], 0
         for q in queries:
-            results = self.search.search(q, self.s.search.results_per_query)
+            results = self._web_search(q, "discovery")
             if not results:
                 self.kb.log_query(self.run_id, "discovery", q, 0, 0)
                 out_feedback.append(f"Query '{q}' returned no results.")
@@ -175,6 +182,7 @@ class Pipeline:
             fb = ext.feedback
             out_feedback += [f"[{q}] useful={fb.useful_ratio:.0%}"] + fb.suggestions[:3] + \
                             [f"missing: {m}" for m in fb.missing[:2]]
+        emit("offers_found", new=new_offers)
         return {"queries": queries, "new_offers": new_offers, "feedback": out_feedback}
 
     def phase_discovery(self, plan: SearchPlan, summary: CandidateSummary) -> list[JobOffer]:
@@ -267,7 +275,7 @@ class Pipeline:
         batch = self.searcher.company_queries(company, dossier, missing, feedback, past, self.h.queries_per_round)
         new_facts: list[CompanyFact] = []
         for pq in batch.queries:
-            results = self.search.search(pq.query, self.s.search.results_per_query)
+            results = self._web_search(pq.query, f"company:{key}")
             if not results:
                 self.kb.log_query(self.run_id, f"company:{key}", pq.query, 0, 0)
                 continue
@@ -374,12 +382,17 @@ class Pipeline:
         from ..reporting.writer import write_report
 
         t0 = time.time()
+        emit("run_start", run_id=self.run_id, started=self.run_started, output_dir=str(self.s.output_dir))
         try:
+            emit("phase", name="profile")
             summary, plan = self.phase_profile()
+            emit("phase", name="discovery")
             offers = self.phase_discovery(plan, summary)
             console.log(f"[bold]{len(offers)} offers discovered[/]")
+            emit("phase", name="screening", offers=len(offers))
             ranked = self.phase_screening(offers, summary)
             console.log(f"[bold]{len(ranked)} offers pass your conditions[/]")
+            emit("screened", passing=len(ranked))
 
             # choose which companies to investigate (best offer per company first)
             chosen: list[dict] = []
@@ -391,12 +404,17 @@ class Pipeline:
                         continue
                     companies.append(key)
                 chosen.append(item)
+            emit("phase", name="investigation", companies=companies)
             dossiers: dict[str, CompanyDossier] = {}
             for item in chosen:
                 c = item["offer"]["company"]
                 if slugify(c) not in dossiers:
+                    emit("company_start", company=c)
                     dossiers[slugify(c)] = self.phase_investigate(c, JobOffer.model_validate(item["offer"]))
+                    d = dossiers[slugify(c)]
+                    emit("company_done", company=c, ethics=d.ethics.status, scam=d.scam_risk.level)
 
+            emit("phase", name="application")
             applications = []
             for item in chosen:
                 if len(applications) >= self.h.max_applications:
@@ -408,17 +426,24 @@ class Pipeline:
                     console.log(f"[yellow]Skipping {offer.company}: ethics={dossier.ethics.status}, "
                                 f"scam={dossier.scam_risk.level}[/]")
                     continue
+                emit("application_start", company=offer.company, title=offer.title)
                 applications.append(self.phase_apply(offer, OfferAssessment.model_validate(item["assessment"]),
                                                      dossier, summary))
+                emit("application_done", company=offer.company, title=offer.title,
+                     score=applications[-1]["score_history"][-1] if applications[-1]["score_history"] else None)
+            emit("phase", name="report")
             out = write_report(self, summary, offers, ranked, dossiers, applications)
             self.kb.execute("UPDATE runs SET status='done' WHERE id=?", (self.run_id,))
+            emit("run_end", run_id=self.run_id, status="done", output=str(out))
             console.log(f"[bold green]Done in {time.time() - t0:.0f}s → {out}[/]")
             return out
         except KeyboardInterrupt:
             self.kb.execute("UPDATE runs SET status='interrupted' WHERE id=?", (self.run_id,))
+            emit("run_end", run_id=self.run_id, status="interrupted")
             console.log(f"[yellow]Interrupted. Resume with: jobhunter run --resume {self.run_id}[/]")
             raise
         except Exception:
             self.kb.execute("UPDATE runs SET status='failed' WHERE id=?", (self.run_id,))
+            emit("run_end", run_id=self.run_id, status="failed")
             console.log(f"[red]Run failed. Fix the problem then resume with: jobhunter run --resume {self.run_id}[/]")
             raise
