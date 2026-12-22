@@ -1,0 +1,129 @@
+# ============================================================================
+#  MultiRAG Job Hunter - configuration
+#  Every value can be overridden on the command line (see `jobhunter run --help`).
+#  API keys are NEVER written here: put them in .env (see .env.example).
+# ============================================================================
+
+llm:
+  # A provider = an OpenAI-compatible endpoint + one or more API keys.
+  # Several keys (comma-separated in .env) are rotated automatically when one hits
+  # its rate limit. NOTE: Gemini limits are per Google Cloud *project*, so two keys
+  # from the same project share one quota; keys from different accounts/projects add up.
+  providers:
+    gemini:
+      base_url: https://generativelanguage.googleapis.com/v1beta/openai/
+      api_keys_env: GEMINI_API_KEYS
+      rpm: 8                 # stay a bit under the free-tier limit
+      json_mode: true
+      daily_reset_tz: America/Los_Angeles   # Gemini daily quotas reset at midnight Pacific time
+    groq:
+      base_url: https://api.groq.com/openai/v1
+      api_keys_env: GROQ_API_KEYS
+      rpm: 25
+      json_mode: true
+    openrouter:
+      base_url: https://openrouter.ai/api/v1
+      api_keys_env: OPENROUTER_API_KEYS
+      rpm: 15
+      json_mode: false
+    anthropic:
+      base_url: https://api.anthropic.com/v1/
+      api_keys_env: ANTHROPIC_API_KEYS
+      rpm: 40
+      json_mode: false
+    openai:
+      base_url: https://api.openai.com/v1
+      api_keys_env: OPENAI_API_KEYS
+      rpm: 60
+      json_mode: true
+    ollama:                  # local models (see README: slow on a CPU-only laptop)
+      base_url: http://localhost:11434/v1
+      api_keys: ["ollama"]   # Ollama ignores the key but the SDK needs one
+      rpm: 0                 # 0 = no client-side limit
+      json_mode: true
+      timeout: 900
+    mock:                    # offline fake LLM used by `jobhunter demo` and the tests
+      base_url: ""
+      api_keys: ["mock"]
+      rpm: 0
+
+  # Which model each agent uses, as an ordered fallback chain "provider:model".
+  # If the first one is rate-limited or down, the next one is tried.
+  # Model names change often: check each provider's model list and edit freely.
+  # TIP (Gemini only): Google counts free quotas per MODEL, so a chain of several Gemini models
+  # multiplies what you can do per day. Keep gemini-2.5-flash-lite for web search grounding (below).
+  roles:
+    orchestrator: ["gemini:gemini-3.5-flash", "gemini:gemini-2.5-flash", "groq:openai/gpt-oss-120b", "ollama:qwen3:4b"]
+    searcher:     ["gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:llama-3.1-8b-instant", "ollama:qwen3:1.7b"]
+    analyser:     ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-20b", "ollama:qwen3:4b"]
+    adapter:      ["gemini:gemini-3.5-flash", "gemini:gemini-2.5-flash", "groq:openai/gpt-oss-120b", "ollama:qwen3:4b"]
+    evaluator:    ["gemini:gemini-3.5-flash", "gemini:gemini-2.5-flash", "groq:openai/gpt-oss-120b", "ollama:qwen3:4b"]
+    assistant:    ["gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b", "ollama:qwen3:4b"]
+
+  # Free-tier limits per model, copied from AI Studio -> "Usage & limits" (they differ per account and
+  # change often). Used to skip a model BEFORE it answers 429 and to show "left today" on the dashboard.
+  # Missing = unknown: the limit is then learned automatically from the first 429 Google sends.
+  limits: {}
+  #  gemini:gemini-3.5-flash:      {rpm: 10, rpd: 250}
+  #  gemini:gemini-3.5-flash-lite: {rpm: 15, rpd: 500}
+
+  temperature: 0.3
+  max_output_tokens: 8192      # 'thinking' models spend part of it on reasoning
+  max_retries_per_target: 3     # network errors / invalid JSON
+  max_wait_seconds: 120         # longest we sleep waiting for a rate limit to reset
+  cache: true                   # identical prompts are answered from the local cache
+
+search:
+  provider: duckduckgo          # duckduckgo | gemini | tavily | brave | serper | searxng | mock
+  fallbacks: [gemini]           # tried in order when the main provider fails, times out or is out of quota
+  region: fr-fr                 # DuckDuckGo region hint (fr-fr, wt-wt, ...)
+  searxng_url: http://localhost:8888
+  results_per_query: 6
+  pages_per_query: 3            # how many result pages are actually downloaded
+  cache_days: 7
+  timeout: 15                   # seconds per search request (slow Wi-Fi: raise to 25-30)
+  retries: 1                    # extra attempts on a network error before switching provider
+  relax_empty_queries: true     # no result -> retry once without site:/intitle:/quotes
+  ddgs_backend: auto            # DuckDuckGo library engines, e.g. "duckduckgo,bing,brave"
+  gemini_model: gemini-2.5-flash-lite   # "gemini" provider = Google Search via Gemini grounding (GEMINI key only)
+  daily_caps: {gemini: 500}     # free grounded searches per day (Dec 2026, shared by 2.5 Flash / Flash-Lite)
+  monthly_caps: {}              # e.g. {tavily: 1000, brave: 2000} = your plan's monthly credits
+  max_consecutive_failures: 3   # then the provider rests for cooldown_seconds and the next one is used
+  cooldown_seconds: 300
+
+fetch:
+  timeout: 20
+  max_chars_per_page: 12000
+  respect_robots_txt: true
+  delay_per_domain: 1.5         # politeness delay (seconds) between hits on the same site
+  use_playwright: false         # render JavaScript pages with a real headless browser
+  user_agent: "Mozilla/5.0 (X11; Linux x86_64) MultiRAGJobHunter/1.0 (+personal research tool)"
+
+rag:
+  embedder: fastembed           # fastembed (local ONNX, CPU) | ollama | hashing (no model, tests)
+  embed_model: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+  ollama_embed_model: nomic-embed-text
+  chunk_words: 220
+  chunk_overlap: 40
+  top_k: 6
+  context_budget_tokens: 3500   # max tokens of retrieved context given to an agent
+
+# ---------------------------------------------------------------------------
+# Hyper-parameters (the "depths" from the project specification)
+# ---------------------------------------------------------------------------
+hyper:
+  search_depth: 2          # searcher <-> analyser feedback loops inside one round
+  queries_per_round: 3     # queries the searcher writes each loop
+  supervision_depth: 2     # orchestrator review cycles per phase (discovery, each company)
+  investigation_depth: 1   # searcher <-> analyser loops per company per supervision cycle
+  adversarial_depth: 2     # adapter <-> evaluator rewrite rounds per application
+  target_score: 80         # stop rewriting once the evaluator panel average reaches this
+  max_offers_assessed: 25
+  max_companies: 4         # companies investigated in depth
+  max_applications: 4      # tailored CV + letter pairs produced
+  personas: ["HR recruiter", "Tech Lead", "Hiring Manager"]
+  skip_non_compliant: true # do not write applications for companies failing your ethical rules
+
+paths:
+  data_dir: data           # SQLite knowledge base, caches, traces (the "unseen" RAG memory)
+  output_dir: output       # final documents for the user

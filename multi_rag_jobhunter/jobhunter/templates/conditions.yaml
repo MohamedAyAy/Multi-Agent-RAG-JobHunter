@@ -1,0 +1,36 @@
+# ---------------------------------------------------------------------------
+# YOUR CONDITIONS (example - edit freely)
+# Hard filters (excluded_companies / excluded_keywords) are applied by code.
+# Everything else is judged by the agents, with evidence, in each company report.
+# ---------------------------------------------------------------------------
+
+offer_types: ["PFE", "pre-embauche", "CDI"]      # what you are looking for
+locations: ["Casablanca", "Rabat", "Tanger", "Remote"]
+remote_ok: true
+languages: ["fr", "en"]
+
+excluded_companies:            # never apply there (exact names, case-insensitive)
+  - "Example Corp I Dislike"
+
+excluded_sectors:
+  - "tobacco"
+  - "gambling / betting"
+
+excluded_keywords:             # an offer containing one of these words is dropped
+  - "senior"
+  - "10 ans d'expérience"
+
+# Your ethical rules, in plain language (personal values, religion, ecology, politics...).
+# The agents check each company AGAINST THESE RULES ONLY and report:
+# compliant / doubtful / non_compliant / unknown + reasoning.  Leave the list empty if you have none.
+# The two rules below are only examples: replace them with your own.
+ethical_rules:
+  - "Avoid companies whose core business is gambling or betting."
+  - "Avoid companies with documented labour-law violations (unpaid overtime, unpaid interns)."
+
+dealbreakers:
+  - "Unpaid internship"
+  - "Asks candidates to pay fees"
+
+min_monthly_salary: "3000 MAD for a PFE"
+notes: "I prefer companies with a real chance of hiring after the PFE and a reasonable workload."

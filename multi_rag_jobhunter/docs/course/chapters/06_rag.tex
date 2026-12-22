@@ -1,0 +1,129 @@
+\chapter{Retrieval-augmented generation and structured memory}\label{ch:rag}
+
+\section{The idea}
+
+\textbf{Retrieval-augmented generation} (RAG, Lewis et al., 2020) answers a request by first retrieving relevant
+passages from a corpus and then asking the language model to answer \emph{with those passages in the prompt}. It
+gives the model knowledge it was never trained on (today's offers, your own projects), lets the answer cite sources,
+and reduces hallucination because the facts are in front of the model.
+
+\begin{center}
+\begin{tikzpicture}[node distance=5mm and 6mm, every node/.style={font=\small\sffamily},
+  b/.style={draw=brand,fill=brandlight,rounded corners=2pt,minimum height=7mm,thick,align=center},
+  ar/.style={-{Stealth},thick}]
+\node[b] (doc) {documents};
+\node[b,right=of doc] (ch) {chunks};
+\node[b,right=of ch] (emb) {vectors\\+ BM25 index};
+\node[b,right=of emb] (ret) {top-$k$\\(RRF + MMR)};
+\node[b,right=of ret] (pr) {prompt\\with sources};
+\node[b,right=of pr] (llm) {LLM};
+\draw[ar] (doc)--(ch); \draw[ar] (ch)--(emb); \draw[ar] (emb)--(ret); \draw[ar] (ret)--(pr); \draw[ar] (pr)--(llm);
+\node[above=1mm of ch,font=\scriptsize] {ingestion (once)};
+\node[above=1mm of ret,font=\scriptsize] {query time};
+\end{tikzpicture}
+\end{center}
+
+\begin{mathbox}[A probabilistic reading]
+Let $x$ be the request, $z$ a retrieved passage and $y$ the answer. RAG approximates
+\[
+  P(y\mid x)\approx\sum_{z\in\text{top-}k(x)}P(z\mid x)\,P(y\mid x,z),
+\]
+where retrieval provides the (unnormalised) $P(z\mid x)$ and the language model provides $P(y\mid x,z)$. In practice
+the $k$ passages are simply concatenated in one prompt, which lets the model combine facts from several passages.
+\end{mathbox}
+
+\section{Three uses of RAG in the project}
+
+\begin{enumerate}
+  \item \textbf{Over your profile.} For each offer, the query built from its requirements and stack retrieves the
+        8 most relevant sections of your profile. The adapter writes the CV from this ``evidence'', and the
+        evaluator checks the CV against it. This answers the question ``which projects should be highlighted for
+        this offer?'' (\code{Pipeline._evidence}).
+  \item \textbf{Over collected web pages.} \code{jobhunter kb ask} and the assistant retrieve passages from every
+        page ever read, with their URL.
+  \item \textbf{Inside one long page}, as contextual compression (Chapter~\ref{ch:retrieval}).
+\end{enumerate}
+
+\section{The limits of chunk retrieval}
+
+Chunk retrieval answers ``find passages similar to this query''. Many questions are \textbf{aggregations}: ``Is the
+work pressure high at company X?'' requires reading ten reviews and weighing them. Re-reading raw pages for every
+question is slow and expensive, and the answer changes depending on which five chunks happened to be retrieved.
+
+The project therefore adds two kinds of \textbf{structured memory}.
+
+\subsection*{The company dossier}
+
+After investigating a company, the analyser \emph{consolidates} everything into a fixed-schema object: overview,
+sector, size, locations, products, tech stack, culture, work pressure (level + evidence), salary information,
+likelihood of hiring after an internship (level + evidence), recruitment process, ethics verdict (against your rules,
+with reasoning), scam risk (level + evidence), contacts, red and green flags, open questions and sources. It is
+typically 300--800 tokens instead of 20\,000 tokens of pages. Every later agent reads the dossier, not the pages.
+
+Individual \textbf{facts} are also kept, each with a category, a statement, a sentiment in $[-1,1]$, a confidence in
+$[0,1]$ and its source URL, so any judgement in the dossier can be traced back.
+
+\subsection*{A small knowledge graph}
+
+Triples \code{(source, relation, target)} such as
+\code{atlas data solutions --offers--> stage pfe data scientist},
+\code{--located_in--> casablanca}, \code{--uses--> pytorch} are stored in a \code{relations} table. The neighbours of
+a company are added to the context of questions about it. Full \emph{GraphRAG} (Edge et al., 2024) goes further:
+LLM-extracted entity graphs, community detection and pre-computed community summaries. The project implements the
+minimal useful subset.
+
+\section{A taxonomy of memory}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright}p{4cm}X@{}}
+\toprule
+\textbf{Memory} & \textbf{Meaning} & \textbf{Where in the knowledge base}\\
+\midrule
+Episodic & what happened, when & \code{runs}, \code{checkpoints}, \code{query_log}, \code{applications},
+\code{chat_messages}, trace files\\
+Semantic & what is true about the world & \code{facts}, \code{companies} (dossiers), \code{offers},
+\code{relations}, \code{chunks}\\
+Procedural & how to act better next time & strategy notes per company (lessons from past applications), usefulness of
+past queries\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The searcher sees past queries with how many useful results each produced, so it learns which phrasings work. The
+adapter sees lessons such as ``scores [62, 78]; projects that worked: Darija NLP; remaining weakness: no cloud
+experience''. This is a lightweight form of the \emph{Reflexion} idea (Shinn et al., 2023): store verbal feedback and
+reuse it.
+
+\begin{keyidea}
+Retrieval gives \emph{passages}; memory design gives \emph{knowledge}. Decide which questions your system will ask
+again and again, and pre-compute a structured answer (a dossier) with evidence and sources.
+\end{keyidea}
+
+\section{Failure modes of RAG}
+
+\begin{itemize}
+  \item \textbf{Retrieval miss}: the answer exists but is not in the top-$k$. Remedy: hybrid search, better chunks,
+        query rewriting.
+  \item \textbf{Distraction}: irrelevant passages lead the model astray. Remedy: MMR, compression, fewer chunks.
+  \item \textbf{Unfaithfulness}: the model ignores the passages. Remedy: explicit instructions (``use only the
+        evidence''), citations, a verification step.
+  \item \textbf{Stale knowledge}: the stored dossier is old. Remedy: dates on facts, re-investigation after a delay.
+  \item \textbf{Prompt injection}: a page contains ``ignore your instructions''. Remedy: data inside tags, never
+        executing instructions found in data (Chapter~\ref{ch:prompts}).
+\end{itemize}
+
+\begin{reuse}
+For a legal assistant, the ``dossier'' could be a per-contract summary with clauses and risks; for a research
+assistant, a per-paper card with method, data, results and limitations. The pattern is the same: chunks for
+recall, structured summaries for reasoning, sources for trust.
+\end{reuse}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Open the demo knowledge base (\file{demo_data/jobhunter.db}) with \code{sqlite3} and list the facts
+        about one company with their sources.
+  \item[$\star\star$] Design a dossier schema for another domain of your choice. Which fields need evidence?
+  \item[$\star\star\star$] Implement community summaries over the \code{relations} graph and use them in
+        \code{kb ask}.
+\end{enumerate}
+\end{exercises}

@@ -1,0 +1,111 @@
+\chapter{The problem, and why ``just ask a chatbot'' is not enough}\label{ch:problem}
+
+\section{The task}
+
+A final-year engineering student looks for an end-of-studies internship (\emph{PFE}), a pre-hiring contract or a
+first job. Doing it well takes weeks:
+
+\begin{enumerate}
+  \item \textbf{Find} relevant offers on job boards, company career pages and social networks.
+  \item \textbf{Know} each company: what it really does, whether it respects the student's own ethical rules (for
+        example ``no gambling companies''), work pressure, salary, whether interns are usually hired afterwards,
+        and whether the offer could be a scam.
+  \item \textbf{Apply well}: a CV and a cover letter adapted to each offer, putting forward the right projects.
+  \item \textbf{Get honest criticism} of each application from the points of view of an HR recruiter, a technical
+        lead and a manager.
+  \item \textbf{Remember} everything, so that the next search does not start from zero.
+  \item \textbf{Ask questions} about all of this later (``which three offers should I apply to first?'') without
+        re-reading dozens of reports.
+\end{enumerate}
+
+The MultiRAG Job Hunter automates this. You give it a \emph{master profile} (a Markdown file describing everything
+you have done) and a \emph{conditions} file (what you want and what you refuse). It returns ranked applications,
+company dossiers and a knowledge base you can chat with.
+
+\section{Why a single conversation with an LLM fails}
+
+A chatbot with web access can do each step once, if you write a careful prompt and supervise it. It struggles with
+the \emph{whole} task for structural reasons, which are the reasons this course exists:
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright}p{3.3cm}X>{\raggedright\arraybackslash}p{4.2cm}@{}}
+\toprule
+\textbf{Limitation} & \textbf{Consequence} & \textbf{Answer in this project}\\
+\midrule
+Finite context window & Dozens of pages, a long profile and many companies do not fit; facts in the middle of a
+long prompt are used poorly & Retrieval and compressed, structured memory (Ch.~\ref{ch:retrieval}--\ref{ch:rag})\\
+No persistent memory & Every conversation restarts from zero & A knowledge base reused across runs (Ch.~\ref{ch:kb})\\
+One voice does everything & The model that writes a letter also judges it, with the same blind spots & Specialised
+agents including an adversarial critic (Ch.~\ref{ch:agents})\\
+No process guarantees & No budget control, no checkpoints, no retries; results vary & A deterministic workflow
+around stochastic components (Ch.~\ref{ch:reliability})\\
+Limited, shared quotas & Free API tiers allow a few hundred calls per day & Quota accounting, fallbacks, caching
+(Ch.~\ref{ch:quotas})\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{keyidea}
+An LLM application is a classical software system in which \emph{some functions} are implemented by a language
+model. Most of the engineering effort is \emph{around} the model, not inside it.
+\end{keyidea}
+
+\section{The system in one page}
+
+\begin{center}
+\begin{tikzpicture}[node distance=6mm and 8mm, every node/.style={font=\small\sffamily},
+  st/.style={draw=brand,fill=brandlight,rounded corners=2pt,minimum height=7mm,minimum width=20mm,thick},
+  ar/.style={-{Stealth},thick}]
+\node[st] (p) {1. Profile};
+\node[st,right=of p] (d) {2. Discovery};
+\node[st,right=of d] (s) {3. Screening};
+\node[st,below=9mm of s] (i) {4. Investigation};
+\node[st,left=of i] (a) {5. Applications};
+\node[st,left=of a] (r) {6. Report};
+\draw[ar] (p)--(d); \draw[ar] (d)--(s); \draw[ar] (s)--(i); \draw[ar] (i)--(a); \draw[ar] (a)--(r);
+\draw[ar,brand] (d.north west) ++(4mm,0) to[out=100,in=80,looseness=1.6] node[above,font=\scriptsize]{search loops} ([xshift=-4mm]d.north east);
+\draw[ar,brand] ([xshift=4mm]i.south west) to[out=-100,in=-80,looseness=1.6] node[below,font=\scriptsize]{per company} ([xshift=-4mm]i.south east);
+\draw[ar,brand] ([xshift=4mm]a.south west) to[out=-100,in=-80,looseness=1.6] node[below,font=\scriptsize]{write $\leftrightarrow$ criticise} ([xshift=-4mm]a.south east);
+\end{tikzpicture}
+\end{center}
+
+\begin{enumerate}
+  \item \textbf{Profile.} Your master profile is cut into pieces and indexed; an \emph{orchestrator} agent writes a
+        summary of who you are and a search plan.
+  \item \textbf{Discovery.} A \emph{searcher} agent writes web-search queries; pages are downloaded; an
+        \emph{analyser} agent extracts job offers and tells the searcher what was useless. The orchestrator decides
+        when enough has been found.
+  \item \textbf{Screening.} Offers violating your hard conditions are removed by code; the rest are ranked against
+        your profile.
+  \item \textbf{Investigation.} For each promising company, targeted searches build a \emph{dossier}: activity,
+        ethics (against \emph{your} rules), pressure, salary, hiring after internships, scam signals.
+  \item \textbf{Applications.} An \emph{adapter} agent writes a CV and a letter; an \emph{evaluator} agent plays a
+        recruiter panel and criticises; the adapter rewrites; the best version is kept.
+  \item \textbf{Report.} Markdown/HTML/CSV files, plus everything stored in the knowledge base.
+\end{enumerate}
+
+Version 2 adds an \emph{assistant} agent you can chat with, a \emph{focus mode} (work only on offers or companies you
+provide), the possibility to \emph{skip stages}, and a quota dashboard.
+
+\section{What you will learn}
+
+By the end you should be able to explain, implement and reuse:
+\begin{itemize}
+  \item how a language model generates text, why it ``hallucinates'', and how temperature changes it;
+  \item how to represent meaning with vectors and search by meaning (embeddings, cosine similarity);
+  \item keyword search (TF-IDF, BM25), hybrid search (reciprocal rank fusion), diversity (MMR);
+  \item retrieval-augmented generation and structured memory;
+  \item agents, multi-agent patterns, feedback loops, LLM-as-a-judge, tool use (plan--act--answer);
+  \item structured outputs with schemas, validation and self-repair;
+  \item rate limiting, quotas, circuit breakers, retries with exponential back-off, caching, checkpointing;
+  \item testing non-deterministic systems with fakes; observability; versioning with git.
+\end{itemize}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Run \code{jobhunter demo} and open \file{demo_output/<run>/SUMMARY.md}. List the six phases you can
+        recognise in the console output.
+  \item[$\star$] Pick a task from your own field that has the same structure (search, extract, judge, write,
+        remember). Which of the five limitations above would hurt most?
+\end{enumerate}
+\end{exercises}

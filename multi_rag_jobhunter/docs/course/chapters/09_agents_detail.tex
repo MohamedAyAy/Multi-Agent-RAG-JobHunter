@@ -1,0 +1,132 @@
+\chapter{The six agents in detail}\label{ch:agentsdetail}
+
+All agents derive from a small base class (\file{agents/base.py}): an agent has a \code{role} (which selects its
+fallback chain of models) and a method \code{ask(system_prompt, user_prompt, schema, task)} that calls the LLM router
+and returns a validated object of the requested schema. All prompts live in \file{prompts.py} and share one template:
+a role sentence, numbered rules, and the data in XML-like tags.
+
+\section{Orchestrator: plan, supervise, judge}
+
+\begin{description}
+  \item[Tasks.] Candidate summary, search plan, review of discovery, assessment of offers, review of dossiers, final
+        verdict with probabilities and targeting strategy.
+  \item[Why the strongest model.] Its decisions steer everything else; its errors propagate.
+  \item[Design.] Reviews return a \code{PhaseReview} with an explicit boolean \code{sufficient}. A boolean stopping
+        signal is easier to act on than prose such as ``it seems mostly fine''.
+\end{description}
+
+\section{Searcher: from goals and feedback to queries}
+
+\begin{description}
+  \item[Inputs.] The plan, feedback from analyser and orchestrator, and \emph{past queries with their usefulness}.
+  \item[Output.] A \code{QueryBatch}. The code removes queries already run in the past (\code{_dedupe}), so even a
+        weak model cannot waste calls by repeating itself.
+  \item[Model.] A cheap, fast model is enough: short prompts and short answers.
+\end{description}
+
+\section{Analyser: from raw web to structured knowledge}
+
+\begin{description}
+  \item[Extraction.] Offers (title, company, location, type, requirements, stack, contact, source URL) and facts
+        (category, statement, sentiment in $[-1,1]$, confidence in $[0,1]$, source).
+  \item[Feedback.] \code{useful_ratio}, \code{missing}, \code{suggestions}: the inner feedback loop.
+  \item[Consolidation.] Merges new facts into the dossier: removes duplicates, resolves contradictions by the
+        reliability of sources, keeps ``unknown'' when unknown. The ethics verdict is judged \emph{only} against the
+        rules you wrote, never against rules the model would invent.
+\end{description}
+
+\section{Adapter: tailoring with retrieval}
+
+\begin{description}
+  \item[Inputs.] The offer, the dossier, the candidate summary, the \textbf{evidence} (top-8 profile sections
+        retrieved with a query made of the offer's title and requirements), lessons from past applications, and in
+        later rounds the previous draft and the evaluator's critique.
+  \item[Anti-fabrication rule.] Use only facts present in the evidence. Mirroring the offer's keywords (for
+        applicant-tracking systems) is allowed only for skills the candidate really has.
+  \item[Explainability.] The output lists \code{highlighted_projects} with \emph{why} each was chosen.
+\end{description}
+
+\section{Evaluator: the adversarial recruiter panel}
+
+\begin{description}
+  \item[Personas.] Configurable, by default HR recruiter, Tech Lead and Hiring Manager, each with a score, a decision,
+        strengths, weaknesses and improvements.
+  \item[Verification.] The evaluator receives the profile evidence \emph{for verification only} and must list
+        \code{unsupported_claims}. The report shows them prominently: they are the adapter's hallucinations.
+  \item[Model.] Low temperature, and ideally a different model family from the adapter.
+\end{description}
+
+\section{Assistant: chat over everything already found (new in v2)}
+
+The assistant does not search the web. It answers questions about your results: ``Summarise my best offers'',
+``What are the red flags of this company?'', ``Compare the companies I investigated'', ``How can I improve my weakest
+application?''. Its loop is a bounded, predictable form of ReAct:
+
+\begin{center}
+\begin{tikzpicture}[node distance=5mm and 7mm, every node/.style={font=\small\sffamily},
+  b/.style={draw=brand,fill=brandlight,rounded corners=2pt,minimum height=8mm,thick,align=center},
+  t/.style={draw=mathgreen,fill=mathlight,rounded corners=2pt,minimum height=8mm,thick,align=center},
+  ar/.style={-{Stealth},thick}]
+\node[b] (m) {question\\+ history};
+\node[b,right=of m] (p) {LLM call 1\\\textbf{plan}};
+\node[t,right=of p] (a) {Python runs\\0--4 tools};
+\node[b,right=of a] (ans) {LLM call 2\\\textbf{answer}};
+\node[b,right=of ans] (o) {answer, sources,\\suggestions};
+\draw[ar] (m)--(p); \draw[ar] (p)-- node[above,font=\scriptsize]{JSON} (a); \draw[ar] (a)-- node[above,font=\scriptsize]{results}(ans); \draw[ar] (ans)--(o);
+\end{tikzpicture}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}>{\ttfamily}lX@{}}
+\toprule
+\textrm{\textbf{Tool}} & \textbf{What the Python function returns}\\
+\midrule
+search\_knowledge(query) & hybrid retrieval over every page and snippet collected\\
+company\_dossier(name) & the dossier and its facts with sources (fuzzy matching of the name)\\
+list\_offers(filter) & stored offers matching words, with match scores\\
+applications(filter) & written applications: panel scores, weaknesses, probabilities\\
+my\_profile(query) & passages of the candidate's own profile\\
+runs\_overview() & past runs and what they produced\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{keyidea}[Function calling without function calling]
+Many providers offer native ``function calling''. The assistant instead asks for a JSON plan validated by a schema
+(\code{AssistantPlan} with a list of \code{ToolCall}, whose \code{tool} field is a \code{Literal} of the six names).
+This works with every provider, with small local models and with the fake LLM used in tests; the code, not the model,
+executes the tools, and the number of tool calls is capped at four.
+\end{keyidea}
+
+The conversation is stored in the \code{chat_messages} table; the last eight turns are given to both calls so that
+``this company'' or ``the second one'' can be resolved. The GUI shows ``What I looked up'' under each answer: the tool
+calls and their raw results. Showing the evidence behind an answer is the best defence against misplaced trust.
+
+\begin{incode}
+\file{agents/assistant.py} (\code{Assistant.chat}, the \code{tool_*} methods), prompts \code{ASSISTANT_PLAN} and
+\code{ASSISTANT_ANSWER} in \file{prompts.py}, CLI \code{jobhunter chat}, GUI \file{gui/assistant_page.py}.
+\end{incode}
+
+\begin{center}
+\includegraphics[width=\linewidth]{figures/gui_assistant.png}
+
+{\small The Assistant tab on the demo data: the answer lists offers found earlier, with sources and follow-up
+suggestions.}
+\end{center}
+
+\begin{reuse}
+The plan--act--answer pattern is a safe default for any ``chat with my data'' feature: one call to choose lookups
+from a fixed menu, deterministic code to run them, one call to answer from their results with sources.
+\end{reuse}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Find a sentence in \file{prompts.py} that mitigates hallucination and explain the failure it
+        prevents.
+  \item[$\star\star$] Add a tool \code{compare_offers(keys)} to the assistant: model, prompt, tool method, mock and a
+        test.
+  \item[$\star\star$] Write a seventh agent, the \emph{Interview Coach}, producing likely interview questions from the
+        dossier and the offer. Which contract do you need? Where should it run?
+\end{enumerate}
+\end{exercises}

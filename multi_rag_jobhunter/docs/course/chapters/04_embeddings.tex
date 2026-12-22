@@ -1,0 +1,115 @@
+\chapter{Representing meaning with vectors}\label{ch:embeddings}
+
+\section{The idea}
+
+To search ``by meaning'' we need a function $e$ that maps a text to a vector $e(x)\in\R^d$ such that texts with
+similar meaning get nearby vectors: ``stage PFE en vision par ordinateur'' should be close to ``computer-vision
+internship'', and far from ``senior accountant''. Such vectors are called \textbf{embeddings}. Once we have them,
+``find the passages about computer vision'' becomes a geometric problem: find the nearest vectors.
+
+\section{Cosine similarity}
+
+\begin{mathbox}[Cosine similarity and normalisation]
+The similarity of two vectors is measured by the cosine of their angle:
+\[
+  \cos(\vect u,\vect v)=\frac{\vect u^\top\vect v}{\lVert\vect u\rVert\,\lVert\vect v\rVert}\in[-1,1].
+\]
+If every vector is first \emph{normalised} to unit length, $\hat{\vect u}=\vect u/\lVert\vect u\rVert$, the cosine
+is just the dot product $\hat{\vect u}^\top\hat{\vect v}$. Moreover
+$\lVert\hat{\vect u}-\hat{\vect v}\rVert^2 = 2-2\,\hat{\vect u}^\top\hat{\vect v}$, so ranking by cosine and ranking
+by Euclidean distance give the \emph{same} order on the unit sphere.
+
+With a matrix $\vect E\in\R^{N\times d}$ whose rows are the normalised embeddings of $N$ chunks, the similarities of
+a query $\hat{\vect q}$ to all chunks are the $N$ entries of the matrix--vector product $\vect E\hat{\vect q}$:
+$O(Nd)$ operations.
+\end{mathbox}
+
+Why the angle and not the length? Longer texts tend to produce vectors with larger norms; the direction carries the
+meaning.
+
+\section{How sentence embeddings are learned}
+
+An embedding model is a transformer (Chapter~\ref{ch:llm}) whose token vectors are averaged into one vector per text.
+It is trained so that related pairs are close and unrelated pairs are far, with a \textbf{contrastive} loss. Given a
+batch of $B$ pairs $(x_i,x_i^+)$ that should match (a question and its answer, a sentence and its translation),
+\[
+  \ell_i=-\log\frac{\exp\big(\cos(e(x_i),e(x_i^+))/\tau\big)}{\sum_{j=1}^{B}\exp\big(\cos(e(x_i),e(x_j^+))/\tau\big)} ,
+\]
+which is a softmax cross-entropy (Chapter~\ref{ch:learning}) where the ``correct class'' of $x_i$ is its own partner
+and the other partners in the batch serve as negatives; $\tau$ is a temperature. Training on translated pairs makes a
+model \emph{multilingual}: French, English and Arabic sentences with the same meaning land close together.
+
+\begin{incode}
+\file{rag/embeddings.py}. The default \code{FastEmbedEmbedder} runs
+\code{paraphrase-multilingual-MiniLM-L12-v2} (384 dimensions, about 220~MB) on the CPU through ONNX Runtime with the
+\code{fastembed} library. It is local, free, private and fast enough (hundreds of chunks per second); this is why the
+project uses a \emph{local} embedder even though it uses \emph{cloud} language models (Chapter~\ref{ch:hardware}).
+\code{OllamaEmbedder} is an alternative. All vectors are L2-normalised (\code{_normalise}).
+\end{incode}
+
+\section{An embedder with no model at all: feature hashing}
+
+For tests, or when the model cannot be downloaded, the project uses a \textbf{hashing embedder}. It is a beautiful
+small piece of mathematics worth understanding.
+
+Take the features of a text: its words and the character trigrams of each word (\texttt{\#stage\#} gives
+\texttt{\#st}, \code{sta}, \code{tag}, \code{age}, \texttt{ge\#}). Trigrams make ``Python'' and ``python3'' share
+features, and survive typos. A vocabulary of all possible features would be huge, so we \emph{hash} each feature $f$
+to an index $h(f)\in\{0,\dots,d-1\}$ and a sign $s(f)\in\{-1,+1\}$, and set
+\[
+  \phi(x)_k=\sum_{f\in x:\;h(f)=k} s(f) ,\qquad e(x)=\phi(x)/\lVert\phi(x)\rVert .
+\]
+
+\begin{mathbox}[Why the random sign]
+Let $c_f(x)$ be the count of feature $f$ in $x$. Then $\phi(x)^\top\phi(y)=\sum_{f,g}c_f(x)c_g(y)\,s(f)s(g)\,
+\mathbb 1[h(f)=h(g)]$. If the signs are independent and uniform, $\E[s(f)s(g)]=0$ for $f\neq g$ and $1$ for $f=g$,
+so
+\[
+  \E\big[\phi(x)^\top\phi(y)\big]=\sum_f c_f(x)c_f(y),
+\]
+the dot product of the (huge) exact count vectors. Collisions add noise with mean zero instead of a systematic bias.
+This is the ``hashing trick'' (Weinberger et al., 2009).
+\end{mathbox}
+
+\begin{incode}
+\code{HashingEmbedder} in \file{rag/embeddings.py}: $d=512$, MD5 of each feature, bit 64 of the hash as the sign.
+It captures shared words and spellings, not synonyms: ``stage'' and ``internship'' share nothing. Good for tests and
+as an emergency fallback (\code{rag.embedder: hashing}).
+\end{incode}
+
+\section{Searching: no vector database needed}
+
+For $N$ chunks of dimension $d$, exact search is the product $\vect E\hat{\vect q}$ followed by a partial sort: with
+$N=50\,000$ and $d=384$, about $2\times10^7$ multiply--adds, a few milliseconds with \code{numpy}. Approximate
+nearest-neighbour indexes (HNSW graphs, inverted files, product quantisation) only pay off for millions of vectors.
+The project therefore stores vectors as binary blobs in SQLite and does brute-force search.
+
+\begin{sebox}[Choose the simplest structure that meets the requirement]
+Vector databases are fashionable, but they add a server, a dependency and a synchronisation problem (the vectors and
+the documents can drift apart). One SQLite file containing documents, vectors and everything else is easier to back
+up, copy to another laptop and reason about. Measure first; add complexity when the numbers demand it.
+\end{sebox}
+
+\section{Where embeddings are used in the project}
+
+\begin{itemize}
+  \item choosing which parts of your profile to show for an offer (``evidence'', Chapter~\ref{ch:agentsdetail});
+  \item pre-ranking offers against your profile before any LLM call (screening);
+  \item keeping only the passages of a long web page that matter for the current question (contextual compression);
+  \item answering questions over everything collected (\code{kb ask}, the assistant).
+\end{itemize}
+
+\begin{reuse}
+Any time you must compare texts by meaning (deduplicate tickets, route e-mails, recommend documents, cluster
+feedback), compute normalised embeddings once, store them, and use dot products. Start with brute force.
+\end{reuse}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Prove $\lVert\hat{\vect u}-\hat{\vect v}\rVert^2=2-2\hat{\vect u}^\top\hat{\vect v}$.
+  \item[$\star\star$] Compute the variance of $\phi(x)^\top\phi(y)$ under random signs and hashes when $x$ and $y$
+        have disjoint features. How does it depend on $d$?
+  \item[$\star\star$] Embed the sections of the example profile with both embedders and print, for the query
+        ``défaut de fabrication sur cartes électroniques'', the top-3 sections of each. Explain the difference.
+\end{enumerate}
+\end{exercises}

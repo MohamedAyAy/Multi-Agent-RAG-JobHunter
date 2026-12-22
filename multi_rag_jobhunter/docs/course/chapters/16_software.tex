@@ -1,0 +1,131 @@
+\chapter{Software-engineering practices}\label{ch:software}
+
+The AI parts of the project are a minority of its code. This chapter collects the classical engineering that makes it
+usable, maintainable and safe. Each practice applies to any software project.
+
+\section{Configuration in layers}
+
+\begin{itemize}
+  \item \textbf{Secrets} (API keys) live in \file{.env}, loaded into environment variables with
+        \code{python-dotenv}; \file{.env} is listed in \file{.gitignore} so it is never committed.
+  \item \textbf{Behaviour} lives in \file{config/settings.yaml}: providers, model chains, limits, search, RAG and
+        hyper-parameters, with comments explaining each value.
+  \item \textbf{Per-run overrides} come from the command line (\code{--search-depth 1}) or the GUI.
+  \item Everything is parsed into \textbf{typed objects} (\file{config.py}, Pydantic models such as \code{LLMCfg},
+        \code{SearchCfg}), so a typo in a key or a string where a number is expected fails immediately with a clear
+        message, not three hours later.
+\end{itemize}
+
+\begin{sebox}[Twelve-factor configuration]
+Keeping configuration outside the code and secrets outside the repository is one of the ``twelve factors'' of
+modern applications. The same code then runs on your laptop, a friend's laptop or a server, with different files.
+\end{sebox}
+
+When the GUI edits \file{settings.yaml} it uses \code{ruamel.yaml} in \emph{round-trip} mode and changes only the
+fields you modified, so your comments and formatting survive, and a backup is written to \file{.backups/} first.
+
+\section{Typing and data validation}
+
+The code uses Python type hints everywhere and Pydantic models for every structure that crosses a boundary (LLM
+answers, settings, checkpoints, reports). Types serve as documentation, enable editor completion, and let a linter
+catch errors; validation turns ``garbage in'' into an immediate, explicit error.
+
+\section{Command-line interface}
+
+\file{cli.py} uses \textbf{Typer}, which builds a CLI from annotated functions: the type hints become argument
+parsing and \code{--help}. Commands: \code{init}, \code{run} (with \code{--resume}, \code{--skip},
+\code{--only-offers}, focus options), \code{runs}, \code{demo}, \code{doctor}, \code{gui}, \code{chat},
+\code{kb} (\code{stats}, \code{companies}, \code{offers}, \code{ask}, \code{export}, \code{import}, \code{reindex}), \code{bench-local}. A good CLI is scriptable (cron jobs,
+batch runs) and testable.
+
+\section{Packaging}
+
+\file{pyproject.toml} declares the package, its dependencies, optional extras (\code{[dev]}, \code{[browser]},
+\code{[desktop]}) and the console scripts (\code{jobhunter}, \code{jobhunter-gui}). \code{pip install -e .} installs
+it in \emph{editable} mode: the command uses the source files directly, so edits take effect without reinstalling.
+A virtual environment (\code{python -m venv .venv}) isolates its dependencies from the system.
+
+\section{Design patterns met in the project}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright}p{5.2cm}X@{}}
+\toprule
+\textbf{Pattern} & \textbf{Problem it solves} & \textbf{Where}\\
+\midrule
+Strategy & interchangeable algorithms behind one interface & search providers, embedders\\
+Factory & build the right object from configuration & \code{make_search}, \code{make_embedder}\\
+Chain of responsibility & try handlers in order until one succeeds & model fallback chains, search fallbacks\\
+Circuit breaker & stop calling a failing service for a while & \code{SearchRouter}\\
+Observer & let others react to events without coupling & \code{emit} / \code{TRACE_HOOKS}, the GUI monitor\\
+Memoisation & do not recompute a known result & checkpoints, LLM and search caches\\
+Repository & hide storage details behind methods & \code{KnowledgeBase}\\
+Template method & shared skeleton, specialised steps & \code{Agent.ask} used by every agent\\
+Singleton & one shared instance & the GUI \code{Monitor}\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Testing}
+
+\begin{itemize}
+  \item \textbf{Unit tests} for pure functions: JSON extraction, schema hints, chunking, query relaxation, quota
+        error parsing, reset times.
+  \item \textbf{Component tests with fakes}: the LLM router with a fake client (key rotation on 429, fallback,
+        self-repair), the search router with failing providers (circuit breaker, caps, relaxed retry).
+  \item \textbf{End-to-end tests} with the fake LLM and fake web: full runs, crash and resume, second run using
+        memory, skip, focus, assistant, export/import, GUI monitor.
+\end{itemize}
+
+\begin{sebox}[Fakes, mocks and stubs]
+A \emph{stub} returns fixed answers; a \emph{mock} also checks how it was called; a \emph{fake} is a working but
+simplified implementation. \file{llm/mock.py} is a fake: it actually ``extracts'' offers from fake pages with regular
+expressions, so the pipeline's data flows are exercised for real. Fakes make tests of non-deterministic systems
+deterministic, fast (3~s) and free.
+\end{sebox}
+
+Run \code{pytest} for the tests and \code{ruff check .} for the linter (style, unused variables, likely bugs).
+
+\section{Version control with git}
+
+The project's history is kept with \textbf{git}: each \emph{commit} is a snapshot with a message explaining
+\emph{why} the change was made; \emph{tags} mark releases (\code{v1.1.0}, \code{v2.0.0}).
+
+\begin{lstlisting}[style=plain]
+git log --oneline            # the history of version 2
+git show v2.0.0 --stat       # what the release contains
+git diff v1.1.0 v2.0.0 -- jobhunter/search/   # how search changed between releases
+git remote add origin <url> && git push -u origin main --tags    # publish on GitHub
+\end{lstlisting}
+
+\textbf{Semantic versioning} (\code{MAJOR.MINOR.PATCH}): increase PATCH for fixes, MINOR for compatible new features,
+MAJOR for changes that break existing usage. Version 2.0.0 is a major release because default models, search
+configuration and the GUI layout changed. \file{CHANGELOG.md} lists the changes for humans.
+
+\begin{pitfall}[Secrets in git history]
+Once a key is committed, deleting the file in a later commit does not remove it from the history. Keep \file{.env} in
+\file{.gitignore} from the first commit, and revoke any key that was ever pushed.
+\end{pitfall}
+
+\section{Security basics}
+
+\begin{itemize}
+  \item The GUI listens on \code{127.0.0.1} only and has no login: it shows your keys and profile, so it must not be
+        exposed on a network (\code{--host 0.0.0.0} only on a network you trust).
+  \item Web content is untrusted (prompt injection, Chapter~\ref{ch:prompts}); downloaded pages are never executed.
+  \item The knowledge export excludes private tables.
+\end{itemize}
+
+\begin{reuse}
+Typed configuration, secrets outside git, a CLI on top of a library, fakes for every external service, a linter,
+small commits with meaningful messages and semantic version tags: this is a sound baseline for any project, AI or not.
+\end{reuse}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Run \code{git log --stat v1.1.0..v2.0.0} and summarise, per commit, which files changed and why.
+  \item[$\star$] Add a new setting \code{search.region} validation (only \code{xx-yy} codes) with a test.
+  \item[$\star\star$] Write an end-to-end test for \code{jobhunter run --only-offers} through the CLI with Typer's
+        \code{CliRunner}.
+\end{enumerate}
+\end{exercises}

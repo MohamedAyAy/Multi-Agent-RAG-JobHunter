@@ -1,0 +1,142 @@
+\chapter{Quotas, rate limits and fallbacks}\label{ch:quotas}
+
+Free API tiers are what make this project affordable for a student, and their limits shape its whole design.
+
+\section{The kinds of limits}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright}p{5cm}X@{}}
+\toprule
+\textbf{Limit} & \textbf{Meaning} & \textbf{Typical behaviour}\\
+\midrule
+RPM & requests per minute & rolling 60-second window\\
+TPM & tokens per minute & same window, counts prompt + answer tokens\\
+RPD & requests per day & resets at a fixed time (midnight Pacific for Gemini)\\
+monthly credits & searches or dollars per month & resets on the 1st, or on the plan's date\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Two facts surprise beginners. First, for Gemini, limits apply \textbf{per model and per Google Cloud project}, not
+per key: two keys from the same project share one quota, but a chain of several Gemini models multiplies what one
+key can do per day. Second, ``a day'' depends on the provider's time zone: Gemini's daily counters reset at midnight
+in California, which is 09:00 in Morocco in winter.
+
+\section{Client-side rate limiting}
+
+The router keeps, for each API key, the timestamps of its recent calls. A key with $\ge$ RPM calls in the last 60
+seconds is skipped (\textbf{sliding window}).
+
+\begin{mathbox}[Sliding window vs token bucket]
+\textbf{Sliding window.} Allow a call at time $t$ iff $|\{s\in\text{calls}: t-60<s\le t\}|<R$. It is exact but
+stores up to $R$ timestamps.
+
+\textbf{Token bucket.} A bucket holds at most $B$ tokens and refills continuously at rate $\rho$ (tokens per second);
+a call takes one token and is allowed iff a token is available. The number of tokens at time $t$ is
+\[
+  b(t)=\min\!\big(B,\; b(t_0)+\rho\,(t-t_0)\big)
+\]
+after the last update at $t_0$. In any interval of length $\Delta$, at most $B+\rho\Delta$ calls pass: bursts up to $B$,
+average rate $\rho$. With $B=R$ and $\rho=R/60$ the two limiters agree on average but differ on bursts: the bucket
+allows $R$ calls at once and then $R/60$ per second, while the window can allow $R$ calls at the start of every new
+minute.
+\end{mathbox}
+
+\section{The quota book (new in v2)}
+
+A 429 error (``Too Many Requests'') is the provider's way of saying a quota is exhausted. Waiting for it is wasteful:
+the call took time and gave nothing. Version 2 adds a \textbf{quota book} (\file{quota.py}) that knows, for every model,
+its limits and its usage, and lets the router skip a model \emph{before} calling it.
+
+\subsection*{Three sources of truth}
+
+\begin{enumerate}
+  \item \textbf{What the provider says.} Groq, OpenAI, OpenRouter and Anthropic send rate-limit headers
+        (remaining requests and tokens) with every answer. Google sends none, but the body of a 429 names the quota
+        that was hit, its value and a retry delay, for example
+\begin{lstlisting}[style=plain]
+"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+"quotaValue": "20", "retryDelay": "33s"
+\end{lstlisting}
+        \code{parse_quota_error} extracts these with regular expressions, and \code{QuotaBook.learn} stores them in
+        \code{quota_learned}: the limit is \emph{learned} and survives restarts.
+  \item \textbf{What you configured} in \code{llm.limits}, copied from AI Studio, e.g.
+\texttt{gemini:gemini-3.5-flash: \{rpm: 10, rpd: 250\}}.
+  \item \textbf{What the app counted}: every call is in the \code{usage} table, so ``used today'' is exact even when
+        the limit is unknown.
+\end{enumerate}
+
+\subsection*{The decision rule}
+
+\begin{mathbox}[When is a model blocked?]
+Let $u_d(t)$ be the number of calls since the start of the current day \emph{in the provider's time zone},
+$u_m(t)$ the calls and $k_m(t)$ the tokens in the last 60~s, and $L_d, L_m, K_m$ the known limits (0 = unknown). The
+model is blocked at time $t$ iff
+\[
+  t<E \;\lor\; t<P \;\lor\; (L_d>0 \land u_d(t)\ge L_d) \;\lor\; (L_m>0 \land u_m(t)\ge L_m)
+  \;\lor\; (K_m>0 \land k_m(t)\ge K_m),
+\]
+where $E$ is a learned ``exhausted until'' time (set to the next daily reset when a daily quota was hit) and $P$ a
+short pause after a per-minute 429. The router then skips to the next model of the chain and emits a
+\code{model_skipped} event; if \emph{every} model is blocked, it waits for the earliest one, within
+\code{max_wait_seconds}.
+\end{mathbox}
+
+\subsection*{Computing reset times}
+
+The start of the current day in time zone $z$ is obtained by converting \emph{now} to local time in $z$, setting the
+clock to 00:00:00, and converting back to an absolute timestamp; the next reset is one day later
+(\code{period_start}, \code{next_reset}). Using the IANA time-zone database (\code{zoneinfo}) handles daylight saving
+time correctly, which a fixed ``UTC$-8$'' would not.
+
+\begin{center}
+\includegraphics[width=0.55\linewidth]{figures/dash_quota.png}
+
+{\small The Quotas \& limits panel (offline demo): bars for requests today and this minute, tokens, reset time, the
+source of the limits, and one card per search provider.}
+\end{center}
+
+\section{Keys, cool-downs, back-off and fallbacks}
+
+\begin{itemize}
+  \item \textbf{Key pools.} Several keys for one provider (comma-separated in \file{.env}) are rotated; a key that
+        receives a 429 goes into \emph{cool-down}.
+  \item \textbf{Fallback chains.} Each role has an ordered list of models; permanent errors (unknown model, invalid
+        key) and exhausted quotas skip to the next.
+  \item \textbf{Exponential back-off with jitter} for transient errors (timeouts, 5xx): the $n$-th retry waits
+        $\min(30,\,2^n+U)$ seconds with $U\sim\mathcal U[0,1]$.
+\end{itemize}
+
+\begin{mathbox}[Why jitter]
+If many clients fail at the same moment and all retry after exactly $2^n$ seconds, they hit the server together
+again: a synchronised ``retry storm''. Adding a random $U$ spreads the retries over an interval, which turns a spike
+of load into a flat one. Exponential growth bounds the total number of attempts in a time $T$ to $O(\log T)$.
+\end{mathbox}
+
+\section{Capacity planning}
+
+Combine the bound of Chapter~\ref{ch:agents} with the quotas. Suppose a run needs at most $N=93$ calls, spread over
+roles, and your free tier gives $Q_i$ requests per day for model $i$ of the chains. If the calls of the run are
+routed to the first non-exhausted model, the number of full runs per day is roughly
+\[
+  \text{runs/day}\approx\Big\lfloor \frac{\sum_i Q_i}{N}\Big\rfloor
+\]
+(an optimistic bound, since roles do not share all models). With, say, five Gemini models at 250--500 requests per
+day each, several full runs per day fit in the free tier, and the cache makes a resumed run almost free.
+
+\begin{reuse}
+For any metered API: count your own usage, learn limits from the provider's errors and headers, store them, compute
+reset times in the provider's time zone, and decide \emph{before} calling. Show the numbers to the user with their
+source.
+\end{reuse}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Using \code{next_reset("day", "America/Los_Angeles")}, compute the local reset time in Casablanca on
+        a date in July and one in January. Explain the difference.
+  \item[$\star\star$] Implement a token-bucket limiter and replace the sliding window; test both on a burst of 20
+        calls with $R=10$.
+  \item[$\star\star$] Write a parser test for an OpenAI-style message ``Please try again in 7m12.5s''.
+\end{enumerate}
+\end{exercises}

@@ -1,0 +1,21 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+data/
+output/
+demo_data/
+demo_output/
+my_profile/
+*.zip
+.pytest_cache/
+.backups/
+*.egg-info/
+
+# LaTeX build files
+*.aux
+*.log
+*.toc
+*.out
+*.fls
+*.fdb_latexmk

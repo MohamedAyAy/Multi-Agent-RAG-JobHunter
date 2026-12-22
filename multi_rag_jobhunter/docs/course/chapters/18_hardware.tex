@@ -1,0 +1,69 @@
+\chapter{Can it run on a laptop? A first-principles analysis}\label{ch:hardware}
+
+A recurring question: should the agents use \emph{local} models (free, private) instead of cloud APIs, on an Intel
+i5 of the 8th generation with 16~GB of RAM and no GPU? We answer from first principles, then check against
+measurements. The method applies to any hardware decision.
+
+\section{Memory: quantisation}
+
+A model with $N$ parameters stored in 16-bit floats needs $2N$ bytes: 16~GB for an 8-billion-parameter model, too much
+for this laptop. \textbf{Quantisation} stores weights with about 4--5 bits (e.g.\ the GGUF format \code{Q4_K_M}), about
+0.55--0.6 bytes per parameter: a 4B model takes about 2.5~GB, an 8B model about 5~GB. The quality loss at 4 bits is
+small for most tasks.
+
+\begin{mathbox}[Uniform quantisation in one line]
+With $b$ bits, a block of weights $w_1,\dots,w_n$ is stored as integers $\tilde w_i=\mathrm{round}\big((w_i-\min
+w)/s\big)$ in $\{0,\dots,2^b-1\}$ with scale $s=(\max w-\min w)/(2^b-1)$, and reconstructed as $\min w+s\,\tilde w_i$.
+The error per weight is at most $s/2$. Using small blocks (e.g.\ 32 weights) keeps $s$ small, at the cost of storing
+one scale per block, hence the ``4.5 bits per weight'' of practical formats.
+\end{mathbox}
+
+\section{Two phases, two bottlenecks}
+
+\textbf{Generation (decode) is memory-bound.} To produce one token the CPU must read all the weights once. Hence
+\[
+  \text{tokens/s}_{\text{decode}}\approx\frac{\text{effective memory bandwidth}}{\text{model size in bytes}} .
+\]
+Dual-channel DDR4-2400 gives 38~GB/s in theory, about 20--25~GB/s in practice (single-channel laptops: half). For a 4B
+model at 2.5~GB: $22/2.5\approx 9$ tokens/s; for an 8B model at 5~GB: about 4 tokens/s.
+
+\textbf{Reading the prompt (prefill) is compute-bound.} Processing a prompt of $T$ tokens costs about $2NT$
+floating-point operations (one multiply and one add per parameter per token). A 4-core AVX2 CPU at 3~GHz peaks near
+$4\times3\cdot10^9\times32\approx380$~GFLOP/s in theory, realistically 50--150~GFLOP/s with quantised kernels and
+thermal throttling. For a 4B model, $8$~GFLOP per token, so roughly 10--20 tokens/s of prompt processing.
+
+\section{Checking against measurements}
+
+Published CPU-only tests on comparable i5 laptops report about 7 tokens/s for a 3.8B model, 8--9 for a 3B model,
+3--4 for 7--8B models and 18--35 for 0.6--1B models: the bandwidth model predicts them well.
+\code{jobhunter bench-local} measures your own machine.
+
+\section{Consequences for this project}
+
+A typical agent call: 3\,000 prompt tokens and 700 generated tokens. With a 4B model:
+\[
+  \frac{3000}{15}+\frac{700}{8}\approx200+90\approx290\ \text{s}\approx5\ \text{minutes}.
+\]
+With about 70 calls per run, that is 5--6 hours with a hot, nearly unusable laptop; an 8B model doubles it. A cloud API
+answers the same call in 2--20 seconds. Then \textbf{quality}: small models make more JSON errors, follow long
+multi-rule prompts less faithfully and write weaker French. Retrieval cannot fix this: \emph{retrieval supplies
+knowledge, not reasoning capacity}.
+
+\begin{keyidea}[The decision]
+Cloud models for the six agents; a \textbf{local embedding model} (fast, free, private, good enough, $\sim$220~MB);
+local LLMs through Ollama only as the last fallback of each chain and for fully offline experiments. General rule:
+place each computation where its cost/quality ratio is best.
+\end{keyidea}
+
+\begin{reuse}
+Before choosing hardware or deployment, estimate with two numbers: memory bandwidth for generation, FLOP/s for
+prompt processing. A five-line calculation often settles a debate that benchmarks would take days to resolve.
+\end{reuse}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Predict the decode speed of a 1.7B model on your laptop, then measure it. Explain the gap.
+  \item[$\star$] Redo the computation for a GPU with 8~GB of VRAM and 300~GB/s of bandwidth.
+  \item[$\star\star$] Why does batching several requests increase total throughput on a GPU but much less on a CPU?
+\end{enumerate}
+\end{exercises}
