@@ -1,0 +1,152 @@
+\chapter{Information retrieval: finding the right passages}\label{ch:retrieval}
+
+Retrieval is the art of returning, among $N$ documents, the few that answer a query. It is older than AI (library
+catalogues, web search engines) and its classical tools remain essential next to embeddings.
+
+\section{Documents, chunks and overlap}
+
+We rarely retrieve whole documents: a 5\,000-word page about a company may contain one useful sentence about
+internships. Documents are cut into \textbf{chunks}, small enough to be precise and large enough to be understood
+alone.
+
+\begin{itemize}
+  \item \textbf{Fixed windows with overlap.} Paragraphs are packed into windows of about 220 words; consecutive
+        windows share 40 words, so that a sentence cut at a boundary still appears whole in one chunk.
+  \item \textbf{Structure-aware chunking.} For Markdown (your profile), each section stays together and is prefixed
+        with its heading path, for instance \code{[Ahmad Ahmad > Projects > Darija sentiment analysis (NLP)]}. A
+        retrieved chunk then carries its own context, and one project is never split across two chunks.
+\end{itemize}
+
+\begin{incode}
+\file{rag/retriever.py}: \code{chunk_text} (windows, \code{rag.chunk_words}$=220$, \code{rag.chunk_overlap}$=40$)
+and \code{chunk_markdown_sections} (heading paths). This is why the README asks you to write one \texttt{\#\#\#} section
+per project in the master profile.
+\end{incode}
+
+\section{Sparse retrieval: TF-IDF and BM25}
+
+Represent a document by the counts of its words: a very long, mostly zero (\emph{sparse}) vector. Two intuitions
+make a good score:
+\begin{enumerate}
+  \item a document that contains a query word \emph{more often} is more relevant, but with diminishing returns
+        (the tenth occurrence of ``Python'' says little more than the third);
+  \item \emph{rare} words are more informative than common ones (``Kubernetes'' vs ``the'').
+\end{enumerate}
+
+\begin{mathbox}[Inverse document frequency]
+If a word $w$ appears in $n_w$ of the $N$ documents, a document chosen at random contains it with probability
+$n_w/N$. The information (in the sense of Shannon) of learning that a document contains $w$ is
+$-\log(n_w/N)=\log(N/n_w)$: the rarer, the more informative. BM25 uses the smoothed version
+\[
+  \mathrm{IDF}(w)=\log\left(1+\frac{N-n_w+0.5}{n_w+0.5}\right).
+\]
+\end{mathbox}
+
+\begin{mathbox}[The BM25 score]
+For a query with words $q_1,\dots,q_m$ and a document $D$ of length $|D|$ (in words), with $f(q_i,D)$ the number of
+occurrences and $\overline{|D|}$ the average document length:
+\[
+  \mathrm{BM25}(D,Q)=\sum_{i=1}^{m}\mathrm{IDF}(q_i)\cdot
+  \frac{f(q_i,D)\,(k_1+1)}{f(q_i,D)+k_1\left(1-b+b\,\frac{|D|}{\overline{|D|}}\right)} .
+\]
+\begin{itemize}
+  \item The fraction is a \emph{saturating} function of $f$: it equals 0 at $f=0$ and tends to $k_1+1$ as
+        $f\to\infty$. Typical $k_1\in[1.2,2]$.
+  \item $b\in[0,1]$ (typically 0.75) normalises by length: a long document mentions everything a little, so its
+        counts are discounted.
+\end{itemize}
+\end{mathbox}
+
+Sparse retrieval is excellent for \textbf{exact tokens}: company names, ``Spring Boot'', ``TOEIC 905'', error codes.
+Embeddings are often weak there.
+
+\begin{incode}
+SQLite's built-in full-text engine \textbf{FTS5} implements BM25. The table \code{chunks_fts} mirrors the chunk texts;
+\code{Retriever._sparse} runs a \code{MATCH} query ordered by \code{bm25()}. No extra software is needed.
+\end{incode}
+
+\section{Dense retrieval}
+
+Dense retrieval embeds the query and returns the chunks with the highest cosine similarity
+(Chapter~\ref{ch:embeddings}). It understands paraphrases and other languages, but can miss rare exact terms.
+
+\section{Hybrid retrieval with Reciprocal Rank Fusion}
+
+We want the best of both. The obvious idea, adding the scores, $\alpha\,\mathrm{BM25}+(1-\alpha)\cos$, is fragile:
+BM25 scores are unbounded and depend on the corpus, cosines lie in $[-1,1]$; a good $\alpha$ for one query is bad for
+another. \textbf{Fuse ranks, not scores.}
+
+\begin{mathbox}[Reciprocal Rank Fusion (Cormack et al., 2009)]
+Let $\mathrm{rank}_r(c)\in\{1,2,\dots\}$ be the position of chunk $c$ in ranking $r$ (dense or sparse). Its fused
+score is
+\[
+  \mathrm{RRF}(c)=\sum_{r}\frac{1}{k+\mathrm{rank}_r(c)},\qquad k=60,
+\]
+with a term only for the rankings in which $c$ appears. The constant $k$ flattens the curve: the difference between
+ranks 1 and 2 is small ($1/61$ vs $1/62$), so one list cannot dominate because of a single top position, while a
+chunk ranked reasonably well by \emph{both} lists rises to the top. Only ranks are used, so no calibration is needed.
+\end{mathbox}
+
+\section{Diversity with Maximal Marginal Relevance}
+
+The top results are often near-duplicates: the same offer copied on three job boards. With a limited token budget,
+duplicates are waste. \textbf{MMR} (Carbonell \& Goldstein, 1998) selects greedily, each time taking the candidate
+that is relevant \emph{and} different from what is already selected.
+
+\begin{mathbox}[MMR]
+With $S$ the selected set (initially empty), $C$ the candidates, $\mathrm{rel}(c)$ a relevance in $[0,1]$ and
+$\mathrm{sim}$ the cosine similarity,
+\[
+  c^\star=\argmax_{c\in C\setminus S}\Big[\lambda\,\mathrm{rel}(c)-(1-\lambda)\max_{s\in S}\mathrm{sim}(c,s)\Big],
+  \qquad S\leftarrow S\cup\{c^\star\},
+\]
+repeated $k$ times. $\lambda=1$ is pure relevance, $\lambda=0$ pure diversity. The project uses $\lambda=0.7$ and
+the normalised RRF score $\mathrm{RRF}(c)/\max_{c'}\mathrm{RRF}(c')$ as relevance.
+\end{mathbox}
+
+\begin{incode}
+\code{Retriever.search} in \file{rag/retriever.py}: (1) sparse candidates from FTS5, (2) dense candidates from the
+vectors, (3) RRF with $k=60$ (\code{rrf[cid] += 1.0 / (60 + rank)}), (4) MMR with \code{mmr_lambda=0.7}, (5) the
+result is returned as \code{Hit} objects; \code{format_hits} then adds chunks in order until the token budget is
+reached. Optional filters restrict to a kind of document (\code{"profile"}, \code{"page"}) or one company.
+\end{incode}
+
+\section{Contextual compression}
+
+When a long page must be shown to an agent, we do not send all of it: we chunk it on the fly, embed the chunks, and
+keep only the passages most similar to the current goal (``internship conditions at Atlas Data Solutions''), in their
+original order. A 3\,000-token page typically shrinks to 900 tokens without losing what matters
+(\code{Pipeline._best_passages}).
+
+\section{Measuring retrieval quality}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+\textbf{Metric} & \textbf{Definition}\\
+\midrule
+Precision@$k$ & fraction of the top $k$ that is relevant\\
+Recall@$k$ & fraction of all relevant chunks that appear in the top $k$\\
+MRR & mean over queries of $1/\text{rank of the first relevant result}$\\
+nDCG@$k$ & $\sum_{i\le k} g_i/\log_2(i+1)$ normalised by its ideal value; $g_i$ is a graded relevance\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+To use them you need a small set of queries with hand-labelled relevant chunks. Twenty queries labelled in an
+afternoon already reveal most problems.
+
+\begin{reuse}
+Hybrid search (BM25 + embeddings + RRF) with MMR is a strong default for any RAG system, whatever the domain. It is
+a few dozen lines of code on top of SQLite and numpy.
+\end{reuse}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Show that the BM25 term fraction is increasing and concave in $f$ and bounded by $k_1+1$.
+  \item[$\star$] Construct two rankings and scores for which the score sum with $\alpha=0.5$ puts a chunk first
+        that both rankings place third, while RRF does not.
+  \item[$\star\star$] Run \code{Retriever.search("computer vision defect detection", kinds=["profile"])} with only
+        dense, only sparse, and hybrid retrieval. Compare the rankings, then repeat with $\lambda\in\{1,0.3\}$.
+\end{enumerate}
+\end{exercises}

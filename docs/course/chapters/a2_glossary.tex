@@ -1,0 +1,65 @@
+\chapter{Glossary and command reference}
+
+\section*{Glossary}
+
+\begin{longtable}{@{}>{\bfseries}p{3.6cm}p{11.4cm}@{}}
+\toprule
+Term & Definition\\
+\midrule
+\endhead
+Agent & LLM + role prompt + tools or data + a place in a control loop\\
+ATS & Applicant Tracking System: software that filters CVs, often by keywords\\
+Attention & mechanism letting each token combine information from other tokens with learned weights\\
+BM25 & probabilistic keyword-ranking function with saturation and length normalisation\\
+Brier score & mean squared error of probabilistic predictions of binary events\\
+Calibration & agreement between predicted probabilities and observed frequencies\\
+Checkpoint & persisted output of a named step, enabling resumption\\
+Chunk & a passage of a document indexed for retrieval\\
+Circuit breaker & stops calling a failing service for a while, then retries\\
+Context window & maximum number of tokens a model processes in one call\\
+Cosine similarity & dot product of normalised vectors\\
+Cross-entropy & $-\log$ of the probability assigned to the correct answer\\
+Dossier & the consolidated, fixed-schema summary of a company\\
+Embedding & vector representation of a text capturing its meaning\\
+Fallback chain & ordered list of models (or providers) tried for a role\\
+Fake & simplified working implementation used in tests\\
+Focus mode & run restricted to offers or companies given by the user\\
+FTS5 & SQLite's full-text search engine (BM25 ranking)\\
+Grounding & a model answering with web search results, returning its sources\\
+Hallucination & fluent but unsupported or false model output\\
+Hybrid retrieval & combination of keyword (sparse) and vector (dense) search\\
+Idempotent & having the same effect whether executed once or several times\\
+LLM-as-a-judge & using a language model to evaluate outputs\\
+MMR & Maximal Marginal Relevance: relevance--diversity trade-off\\
+Observer & design pattern where subscribers react to emitted events\\
+Prefill / decode & reading the prompt / generating tokens; compute-bound / memory-bound\\
+Prompt injection & instructions hidden in data that try to hijack a model\\
+Quantisation & storing weights with fewer bits\\
+Quota & limit on requests or tokens per minute, day or month\\
+RAG & Retrieval-Augmented Generation\\
+ReAct & reasoning--acting loop where a model calls tools\\
+RRF & Reciprocal Rank Fusion: combining rankings with $\sum 1/(k+\text{rank})$\\
+Softmax & map from real scores to a probability distribution\\
+Temperature & parameter flattening or sharpening the sampling distribution\\
+Token & sub-word unit read and written by a language model\\
+\bottomrule
+\end{longtable}
+
+\section*{Commands}
+
+\begin{lstlisting}[style=plain]
+jobhunter init                         # create .env, config/settings.yaml, my_profile/
+jobhunter demo                         # offline end-to-end demo
+jobhunter gui                          # graphical interface on http://localhost:8080
+jobhunter run                          # full pipeline
+jobhunter run --only-offers            # find and rank offers only
+jobhunter run --skip applications      # skip a stage (discovery | investigation | applications)
+jobhunter run --resume <id> [--skip discovery]
+jobhunter run --offer-url URL --offer-file FILE --company NAME --offer-key KEY   # focus mode
+jobhunter runs                         # list runs
+jobhunter chat [--focus NAME]          # talk with the assistant
+jobhunter doctor [--ping]              # check keys, search, embeddings
+jobhunter kb stats|companies|offers|ask|export|import|reindex
+jobhunter bench-local --model qwen3:4b # measure local model speed
+pytest && ruff check .                 # tests and linter
+\end{lstlisting}

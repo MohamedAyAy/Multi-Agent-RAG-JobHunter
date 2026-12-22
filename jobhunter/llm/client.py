@@ -23,6 +23,7 @@ from typing import Any, Callable, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from ..config import ProviderCfg, Settings
+from ..quota import QuotaBook, parse_quota_error
 from ..rag.store import KnowledgeBase, sha
 from .. import utils
 from ..utils import Tracer, console, emit
@@ -129,6 +130,7 @@ class LLMRouter:
         self.pools = {name: ProviderPool(name, cfg) for name, cfg in settings.llm.providers.items()}
         self._mock = None
         self._mock_factory = mock_factory
+        self.quota = QuotaBook(settings, kb)
         self.sleep = utils.sleep  # injectable for tests; wakes up when the GUI Stop button is pressed
 
     # ------------------------------------------------------------------ low level
@@ -201,6 +203,13 @@ class LLMRouter:
                 if pool is None or not pool.keys:
                     errors.append(f"{target}: provider not configured or no API key")
                     continue
+                blk, wait, why = self.quota.blocked(target)
+                if blk:  # known limit reached: skip this model before getting a 429
+                    errors.append(f"{target}: {why}")
+                    if why != "daily quota used up":
+                        soonest = min(soonest, wait)
+                    emit("model_skipped", role=role, target=target, reason=why, wait=round(wait))
+                    continue
                 failures = 0
                 use_json = json_mode
                 while True:
@@ -214,10 +223,20 @@ class LLMRouter:
                         text, pt, ct = self._call_target(pool, ks, model, messages, temperature,
                                                          max_tokens, use_json, task)
                     except openai.RateLimitError as e:
-                        ks.cooldown_until = time.time() + _retry_after(e)
+                        info = parse_quota_error(f"{e} {json.dumps(getattr(e, 'body', None), default=str)}")
+                        if info:
+                            self.quota.learn(target, info)
+                            emit("quota_learned", target=target, role=role, **info)
+                        errors.append(f"{target}: rate limited {info.get('quota_id', '')}")
+                        if info.get("period") == "day" or "PerModel" in info.get("quota_id", ""):
+                            # Google counts quotas per project AND per model: the key is fine for the
+                            # other models, so only this model waits (until the daily reset if needed).
+                            console.log(f"[yellow]429 on {target}: {info.get('quota_id', 'quota')} "
+                                        f"(limit {info.get('limit', '?')}), trying the next model[/]")
+                            break
+                        ks.cooldown_until = time.time() + (info.get("retry_s") or _retry_after(e))
                         emit("key_cooldown", provider=prov, key=ks.key[-4:], role=role,
                              until=ks.cooldown_until, limits=ratelimit_headers(e.response.headers))
-                        errors.append(f"{target}: rate limited")
                         console.log(f"[yellow]429 on {target} (key …{ks.key[-4:]}), rotating[/]")
                         continue
                     except (openai.AuthenticationError, openai.PermissionDeniedError) as e:

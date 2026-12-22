@@ -22,15 +22,22 @@ from ..agents import Adapter, AgentContext, Analyser, Evaluator, Orchestrator, S
 from ..config import Settings
 from ..llm.client import LLMRouter
 from ..models import (ApplicationDraft, CandidateSummary, CompanyDossier, CompanyFact, EvaluationPanel,
-                      FinalVerdict, JobOffer, OfferAssessment, PhaseReview, SearchPlan, UserConditions, slugify)
+                      FinalVerdict, FocusTargets, JobOffer, OfferAssessment, PhaseReview, SearchPlan, UserConditions, slugify)
 from ..rag.embeddings import make_embedder
 from ..rag.retriever import Retriever, chunk_text, format_hits
 from ..rag.store import KnowledgeBase
 from ..search.fetch import Fetcher
 from ..search.providers import SearchResult, make_search
+from .. import utils
 from ..utils import Tracer, console, emit
 from .checkpoint import Checkpoints
 from .scoring import heuristic_probabilities
+
+
+def sha_short(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha1(text.encode("utf-8", "ignore")).hexdigest()[:10]
 
 
 def new_run_id() -> str:
@@ -44,8 +51,16 @@ def load_conditions(path: str | Path) -> UserConditions:
 
 class Pipeline:
     def __init__(self, settings: Settings, profile_path: str | Path, conditions_path: str | Path,
-                 run_id: str | None = None, kb: KnowledgeBase | None = None):
+                 run_id: str | None = None, kb: KnowledgeBase | None = None,
+                 skip: list[str] | tuple[str, ...] | set[str] = (), targets: FocusTargets | None = None):
+        """``skip``: stages not to run (``discovery``, ``investigation``, ``applications``); on a resumed run
+        this cuts a phase short and continues with what was already found.
+        ``targets``: focus mode, work only on these offers / companies instead of exploring the web."""
         self.s = settings
+        unknown = set(skip) - set(utils.STAGES)
+        if unknown:
+            raise ValueError(f"unknown stage(s) {unknown}; choose among {utils.STAGES}")
+        self.skip = set(skip)
         self.kb = kb or KnowledgeBase(settings.data_dir / "jobhunter.db")
         self.profile_path, self.conditions_path = Path(profile_path), Path(conditions_path)
         self.profile_text = self.profile_path.read_text(encoding="utf-8")
@@ -76,6 +91,23 @@ class Pipeline:
         self.orchestrator, self.searcher, self.analyser = Orchestrator(ctx), Searcher(ctx), Analyser(ctx)
         self.adapter, self.evaluator = Adapter(ctx), Evaluator(ctx)
         self.h = settings.hyper
+        # focus targets are saved with the run so that a resume works on the same targets
+        saved = self.ckpt.get("focus:targets")
+        if targets is not None and not targets.empty:
+            self.targets: FocusTargets | None = targets
+            self.ckpt.save("focus:targets", targets.model_dump())
+        else:
+            self.targets = FocusTargets.model_validate(saved) if saved else None
+
+    def _skipping(self, stage: str) -> bool:
+        """True when the user chose not to run ``stage`` (option) or pressed "skip the rest" (GUI)."""
+        if stage in self.skip or stage in utils.SKIP_PHASES:
+            if stage not in getattr(self, "_announced", set()):
+                self._announced = getattr(self, "_announced", set()) | {stage}
+                console.log(f"[yellow]Skipping {stage}: continuing with the results gathered so far[/]")
+                emit("phase_skipped", name=stage)
+            return True
+        return False
 
     # ================================================================== helpers
     def _best_passages(self, text: str, query: str, max_chars: int) -> str:
@@ -188,11 +220,17 @@ class Pipeline:
     def phase_discovery(self, plan: SearchPlan, summary: CandidateSummary) -> list[JobOffer]:
         feedback: list[str] = []
         for s in range(self.h.supervision_depth):
+            if self._skipping("discovery"):
+                break
             for d in range(self.h.search_depth):
+                if self._skipping("discovery"):
+                    break
                 res = self.ckpt.run(f"discovery:s{s}:d{d}",
                                     lambda: self._discovery_iteration(plan, summary, feedback, first=(s == d == 0)))
                 feedback += res["feedback"]
             offers = self._offers_this_run()
+            if self._skipping("discovery"):
+                break
             review = PhaseReview.model_validate(self.ckpt.run(
                 f"discovery:review{s}",
                 lambda: self.orchestrator.review_discovery(plan, self.cond, offers, [{"f": f} for f in feedback],
@@ -207,6 +245,71 @@ class Pipeline:
             if review.methodology:
                 plan.methodology = review.methodology
         return self._offers_this_run()
+
+    # ================================================================== phase 2b: focus targets
+    def _offers_from_source(self, step: str, source: dict, summary: CandidateSummary) -> list[JobOffer]:
+        """Ask the analyser to read one page / pasted text and return the offer(s) it contains."""
+
+        def do() -> list[dict]:
+            if source["text"]:
+                self.retriever.index_document(source["url"], source["title"], source["text"], kind="web")
+            ext = self.analyser.extract_offers("offer chosen by the candidate", [source], summary, self.cond)
+            out = []
+            for o in ext.offers:
+                if o.company.strip() and o.title.strip():
+                    o.source_url = o.source_url or source["url"]
+                    self.kb.upsert_offer(o.key, o.company_key, o.model_dump())
+                    out.append(o.model_dump())
+            return out
+
+        return [JobOffer.model_validate(o) for o in self.ckpt.run(step, do)]
+
+    def phase_targets(self, summary: CandidateSummary) -> list[JobOffer]:
+        """Focus mode: build the offer list from the user's own links, texts, companies and saved offers."""
+        t = self.targets
+        assert t is not None
+        offers: dict[str, JobOffer] = {}
+        for key in t.offer_keys:
+            rows = self.kb.query("SELECT data FROM offers WHERE key=?", (key,))
+            if rows:
+                o = JobOffer.model_validate_json(rows[0]["data"])
+                offers[o.key] = o
+        for url in t.offer_urls:
+            f = self.fetcher.fetch(url)
+            src = {"url": url, "title": f.title or url, "snippet": "", "text": f.text[:12000] if f.status == "ok" else ""}
+            if not src["text"]:
+                console.log(f"[yellow]Could not read {url} ({f.status}); paste the offer text instead[/]")
+                continue
+            for o in self._offers_from_source(f"focus:url:{sha_short(url)}", src, summary):
+                offers[o.key] = o
+        for text in t.offer_texts:
+            src = {"url": f"user://offer/{sha_short(text)}", "title": "Offer pasted by the candidate",
+                   "snippet": "", "text": text[:12000]}
+            for o in self._offers_from_source(f"focus:text:{sha_short(text)}", src, summary):
+                offers[o.key] = o
+        if t.find_company_offers:
+            for c in t.companies:
+                if self._skipping("discovery"):
+                    break
+                ctype = " OR ".join(self.cond.offer_types[:2]) or "stage"
+                for q in (f'"{c}" {ctype} offre', f'"{c}" recrutement carrières'):
+                    def do(q=q, c=c) -> list[dict]:
+                        results = self._web_search(q, f"focus:{slugify(c)}")
+                        if not results:
+                            return []
+                        ext = self.analyser.extract_offers(q, self._gather(q, results), summary, self.cond)
+                        out = []
+                        for o in ext.offers:
+                            if slugify(o.company) == slugify(c) and o.title.strip():
+                                o.source_url = o.source_url or results[0].url
+                                self.kb.upsert_offer(o.key, o.company_key, o.model_dump())
+                                out.append(o.model_dump())
+                        return out
+
+                    for d in self.ckpt.run(f"focus:company:{slugify(c)}:{sha_short(q)}", do):
+                        o = JobOffer.model_validate(d)
+                        offers[o.key] = o
+        return list(offers.values())
 
     # ================================================================== phase 3: screening
     def _hard_filter(self, o: JobOffer) -> list[str]:
@@ -303,6 +406,8 @@ class Pipeline:
         missing: list[str] = []
         feedback = ""
         for s in range(self.h.supervision_depth):
+            if self._skipping("investigation"):
+                break  # keep what is known (memory of previous runs + what was found so far)
             if s > 0 or has_memory:  # nothing to review before the first search on an unknown company
                 review = PhaseReview.model_validate(self.ckpt.run(
                     f"company:{key}:review{s}",
@@ -312,6 +417,8 @@ class Pipeline:
                     break
                 missing, feedback = review.missing, review.feedback
             for d in range(self.h.investigation_depth):
+                if self._skipping("investigation"):
+                    break
                 dossier = CompanyDossier.model_validate(self.ckpt.run(
                     f"company:{key}:s{s}:d{d}",
                     lambda: self._investigate_iteration(company, key, dossier, missing, feedback)))
@@ -337,6 +444,8 @@ class Pipeline:
         best: tuple[float, ApplicationDraft, EvaluationPanel] | None = None
         scores = []
         for r in range(max(1, self.h.adversarial_depth)):
+            if r > 0 and self._skipping("applications"):
+                break  # keep the best draft written so far
             res = self.ckpt.run(f"{tag_}:r{r}", lambda: self._apply_round(offer, dossier, summary, evidence, notes,
                                                                           draft, panel, r))
             draft = ApplicationDraft.model_validate(res["draft"])
@@ -387,37 +496,48 @@ class Pipeline:
             emit("phase", name="profile")
             summary, plan = self.phase_profile()
             emit("phase", name="discovery")
-            offers = self.phase_discovery(plan, summary)
-            console.log(f"[bold]{len(offers)} offers discovered[/]")
+            if self.targets is not None:
+                offers = self.phase_targets(summary)
+                console.log(f"[bold]Focus mode: {len(offers)} offers from your targets[/]")
+            else:
+                offers = self.phase_discovery(plan, summary)
+                console.log(f"[bold]{len(offers)} offers discovered[/]")
             emit("phase", name="screening", offers=len(offers))
             ranked = self.phase_screening(offers, summary)
             console.log(f"[bold]{len(ranked)} offers pass your conditions[/]")
             emit("screened", passing=len(ranked))
 
             # choose which companies to investigate (best offer per company first)
+            focus = self.targets is not None
+            max_companies = max(self.h.max_companies, len(self.targets.companies)) if focus else self.h.max_companies
             chosen: list[dict] = []
             companies: list[str] = []
             for item in ranked:
                 key = item["offer"]["company"]
                 if slugify(key) not in [slugify(c) for c in companies]:
-                    if len(companies) >= self.h.max_companies:
+                    if len(companies) >= max_companies:
                         continue
                     companies.append(key)
                 chosen.append(item)
+            if focus:  # companies you listed are investigated even when no open offer was found
+                for c in self.targets.companies:
+                    if slugify(c) not in [slugify(x) for x in companies]:
+                        companies.append(c)
             emit("phase", name="investigation", companies=companies)
             dossiers: dict[str, CompanyDossier] = {}
-            for item in chosen:
-                c = item["offer"]["company"]
-                if slugify(c) not in dossiers:
-                    emit("company_start", company=c)
-                    dossiers[slugify(c)] = self.phase_investigate(c, JobOffer.model_validate(item["offer"]))
-                    d = dossiers[slugify(c)]
-                    emit("company_done", company=c, ethics=d.ethics.status, scam=d.scam_risk.level)
+            seeds = {slugify(item["offer"]["company"]): JobOffer.model_validate(item["offer"]) for item in chosen}
+            for c in companies:
+                if slugify(c) in dossiers:
+                    continue
+                emit("company_start", company=c)
+                dossiers[slugify(c)] = self.phase_investigate(c, seeds.get(slugify(c)) or JobOffer(title="", company=c))
+                d = dossiers[slugify(c)]
+                emit("company_done", company=c, ethics=d.ethics.status, scam=d.scam_risk.level)
 
             emit("phase", name="application")
             applications = []
             for item in chosen:
-                if len(applications) >= self.h.max_applications:
+                if len(applications) >= self.h.max_applications or self._skipping("applications"):
                     break
                 offer = JobOffer.model_validate(item["offer"])
                 dossier = dossiers[offer.company_key]

@@ -1,0 +1,153 @@
+\chapter{Architecture of the system}\label{ch:architecture}
+
+\section{Component view}
+
+\begin{center}
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[every node/.style={font=\small\sffamily},
+  box/.style={draw=#1,fill=#1!8,rounded corners=2pt,thick,align=center,minimum height=8mm},
+  ar/.style={-{Stealth},thick,black!60}]
+\node[box=seviolet,minimum width=150mm] (ui) at (0,0) {Interfaces: command line (\texttt{cli.py}) \quad and \quad graphical interface (\texttt{gui/}, NiceGUI)};
+\node[box=brand,minimum width=150mm] (pipe) at (0,-1.4) {Pipeline (\texttt{pipeline/runner.py}): profile $\to$ discovery / focus $\to$ screening $\to$ investigation $\to$ applications $\to$ report\\ checkpoints, skip stages, cancellation};
+\foreach \n/\x in {Orchestrator/-62,Searcher/-37,Analyser/-12,Adapter/13,Evaluator/38,Assistant/63}
+  \node[box=brand,minimum width=22mm] (\n) at (\x mm,-2.9) {\n};
+\node[box=mathgreen,minimum width=72mm] (llm) at (-39mm,-4.4) {LLM router (\texttt{llm/client.py})\\fallback chains, keys, quotas, cache, JSON repair};
+\node[box=mathgreen,minimum width=72mm] (srch) at (39mm,-4.4) {Search router + fetcher (\texttt{search/})\\providers, fallbacks, caps, robots.txt};
+\node[box=exorange,minimum width=150mm] (kb) at (0,-5.9) {Knowledge base (\texttt{rag/store.py}, one SQLite file): documents, chunks + vectors + FTS5, offers, companies,\\ facts, relations, query log, checkpoints, caches, usage, quotas, chat messages};
+\draw[ar] (ui)--(pipe);
+\foreach \n in {Orchestrator,Searcher,Analyser,Adapter,Evaluator,Assistant} \draw[ar] (pipe.south -| \n) -- (\n);
+\draw[ar] (llm)--(llm|-kb.north);
+\draw[ar] (srch)--(srch|-kb.north);
+\end{tikzpicture}}
+\end{center}
+
+The layers depend only downwards: interfaces call the pipeline; the pipeline calls agents, search and the knowledge
+base; agents call the LLM router. Nothing in the pipeline imports the GUI; the GUI observes the pipeline through
+events (Chapter~\ref{ch:gui}).
+
+\section{The package, file by file}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}>{\ttfamily}p{4.6cm}X@{}}
+\toprule
+\textrm{\textbf{File}} & \textbf{Responsibility}\\
+\midrule
+cli.py & command-line interface (Typer): \code{run}, \code{demo}, \code{gui}, \code{chat}, \code{kb ...}\\
+config.py & settings: \file{settings.yaml} + \file{.env} loaded into typed objects\\
+models.py & every data contract exchanged by agents (Pydantic)\\
+prompts.py & all system prompts\\
+agents/*.py & the six agents (one class each) and their common base\\
+llm/client.py & LLM router: providers, keys, rate limits, quotas, cache, structured output\\
+llm/json\_utils.py & robust JSON extraction, compact schema hints\\
+llm/mock.py & deterministic fake LLM (demo and tests)\\
+quota.py & quota book: limits, usage, reset times\\
+rag/store.py & the SQLite knowledge base\\
+rag/embeddings.py & embedders (fastembed, Ollama, hashing)\\
+rag/retriever.py & chunking, hybrid search, formatting with a budget\\
+search/providers.py & search providers and the search router\\
+search/fetch.py & polite page download and text extraction\\
+search/mock.py & fake web of fictional companies\\
+pipeline/runner.py & the workflow\\
+pipeline/checkpoint.py & resumable named steps\\
+pipeline/scoring.py & transparent heuristic probabilities\\
+reporting/writer.py & Markdown, HTML, CSV and JSON reports\\
+kb\_tools.py & question answering, export and import of knowledge\\
+utils.py & tracing, events, cancellation, small helpers\\
+gui/*.py & graphical interface\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Data contracts}
+
+Agents never exchange free text: every arrow carries a typed object defined in \file{models.py}.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}>{\raggedright}p{5.2cm}X@{}}
+\toprule
+\textbf{Producer $\to$ consumer} & \textbf{Object}\\
+\midrule
+Orchestrator $\to$ everyone & \code{CandidateSummary}, \code{SearchPlan}\\
+Searcher $\to$ pipeline & \code{QueryBatch}\\
+Analyser $\to$ pipeline, KB & \code{OfferExtraction} (offers + \code{AnalyserFeedback}), \code{FactExtraction},
+\code{CompanyDossier}\\
+Orchestrator $\to$ workers & \code{PhaseReview} (sufficient?, missing, feedback)\\
+Orchestrator $\to$ screening & \code{OfferAssessmentBatch}\\
+Adapter $\to$ evaluator & \code{ApplicationDraft}\\
+Evaluator $\to$ adapter, orchestrator & \code{EvaluationPanel}\\
+Orchestrator $\to$ report & \code{FinalVerdict}\\
+Assistant (plan, answer) & \code{AssistantPlan} (\code{ToolCall} list), \code{AssistantAnswer}\\
+User $\to$ pipeline (focus mode) & \code{FocusTargets}\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{sebox}[Contracts make a system testable, checkpointable and cheap]
+Typed contracts give three properties at once. \textbf{Testability}: a fake LLM only has to return valid objects.
+\textbf{Checkpointability}: \code{model_dump()} turns any object into JSON that can be stored and reloaded.
+\textbf{Token efficiency}: \code{agents/base.py::dump} serialises objects compactly, without empty fields.
+This is \emph{design by contract} applied to components whose implementation is a language model.
+\end{sebox}
+
+\section{The workflow, phase by phase}
+
+\begin{enumerate}
+  \item \textbf{Profile.} The master profile is chunked by sections and indexed. The orchestrator writes a
+        \code{CandidateSummary} (target profiles with keywords) and a \code{SearchPlan} (methodology, seed queries,
+        sources, things to avoid), taking past queries into account.
+  \item \textbf{Discovery} (explore mode). Nested loops (Chapter~\ref{ch:agents}): queries $\to$ search $\to$ top
+        pages downloaded, cleaned, indexed and compressed $\to$ offers extracted with feedback $\to$ review.
+
+        \textbf{Focus targets} (focus mode, new in v2) replace exploration: the offer list is built from what you
+        give: offers already in the knowledge base (by key), offer links (downloaded and read by the analyser),
+        pasted offer texts, and optionally a search for open offers at the companies you listed. Each source is a
+        checkpointed step (\code{focus:url:<hash>}, \code{focus:text:<hash>}, \code{focus:company:...}).
+  \item \textbf{Screening.} Code applies hard filters (excluded companies and keywords, companies excluded in previous
+        runs). An embedding pre-ranking (no LLM) keeps the most promising offers; the orchestrator scores them in
+        batches of six (match score, passes conditions, violated conditions).
+  \item \textbf{Investigation.} Per company, starting from the stored dossier if the company is known: the
+        orchestrator lists what is missing, the searcher writes targeted queries, the analyser extracts facts with
+        sources and consolidates the dossier. Companies that fail your ethical rules or have a high scam risk are
+        marked \emph{excluded} for future runs. In focus mode, the companies you listed are investigated even without
+        an open offer.
+  \item \textbf{Applications.} Generator--critic loop between adapter and evaluator; the best draft is kept; the
+        orchestrator writes a final verdict (probabilities and targeting strategy); a lesson is saved.
+  \item \textbf{Report.} \file{SUMMARY.md}, one folder per application (CV, letter, evaluation, e-mail), company
+        dossiers, \file{offers.csv}, \file{usage.json}, \file{results.json}.
+\end{enumerate}
+
+\section{Stages and skipping (new in v2)}
+
+The phases are grouped into three \emph{stages} the user can choose: \textbf{discovery} (find offers),
+\textbf{investigation} (companies) and \textbf{applications} (CV and letters). \code{jobhunter run --only-offers}
+skips the last two; \code{--skip discovery} on a resumed run stops searching and continues with the offers already
+found. In the GUI, the ``Skip phase'' button does the same for the stage that is currently running. The mechanism is
+one function:
+
+\begin{lstlisting}
+def _skipping(self, stage: str) -> bool:
+    """True when the user chose not to run `stage` (option) or pressed Skip (GUI)."""
+    if stage in self.skip or stage in utils.SKIP_PHASES:
+        emit("phase_skipped", name=stage)      # once per stage (simplified here)
+        return True
+    return False
+\end{lstlisting}
+
+Every loop of a stage asks \code{_skipping(stage)} before starting an iteration. Because all completed work is in
+checkpoints and in the knowledge base, skipping never loses anything: the next phase simply works with what exists.
+
+\begin{reuse}
+Long pipelines should let users \emph{cut} them, not only stop them. If every loop checks a ``skip'' flag between
+iterations and every iteration persists its result, ``continue with what we have'' becomes a one-line feature.
+\end{reuse}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Which tables does a second run read that a first run does not? Trace them in \file{runner.py}.
+  \item[$\star$] Why are hard filters implemented in code rather than by the LLM? Give one advantage of each.
+  \item[$\star\star$] Run \code{jobhunter run --offer-file offer.txt --company "Atlas Data Solutions"} in a workspace
+        configured with the mock provider and list the checkpoint names created (\code{jobhunter runs}).
+\end{enumerate}
+\end{exercises}

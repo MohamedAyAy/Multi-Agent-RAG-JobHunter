@@ -13,6 +13,7 @@ from pathlib import Path
 from nicegui import app, ui
 
 from .. import __version__
+from .assistant_page import build_assistant
 from .dashboard import build_dashboard
 from .knowledge import build_knowledge
 from .monitor import get_monitor
@@ -53,6 +54,7 @@ def create_app(workdir: str | Path = ".") -> Workspace:
                 t_dash = ui.tab("Dashboard", icon="monitor_heart")
                 t_set = ui.tab("Settings", icon="settings")
                 t_res = ui.tab("Results", icon="description")
+                t_chat = ui.tab("Assistant", icon="support_agent")
                 t_kb = ui.tab("Knowledge base", icon="psychology")
             ui.space()
             status = ui.badge("idle", color="grey-6").tooltip("run status")
@@ -84,6 +86,8 @@ def create_app(workdir: str | Path = ".") -> Workspace:
                 build_settings(ws)
             with ui.tab_panel(t_res):
                 results_view["v"] = build_results(ws, mounts)
+            with ui.tab_panel(t_chat):
+                build_assistant(ws)
             with ui.tab_panel(t_kb):
                 build_knowledge(ws)
 

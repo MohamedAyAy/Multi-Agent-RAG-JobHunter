@@ -1,0 +1,70 @@
+\chapter{Going further: limitations and projects}\label{ch:projects}
+
+\section{Known limitations}
+
+\begin{itemize}
+  \item Job boards that block bots are only seen through search snippets.
+  \item Probabilities are uncalibrated estimates until outcomes are collected.
+  \item Execution is sequential: one LLM call at a time (simpler, friendlier to free tiers).
+  \item The knowledge graph is shallow (no community summaries).
+  \item Search through Gemini grounding depends on the free-tier conditions of the moment.
+  \item The system has not been evaluated systematically against human judgement.
+\end{itemize}
+
+\section{Graded projects}
+
+\begin{description}
+  \item[$\star$] Add \code{excluded_locations} to the conditions and enforce it in the hard filter, with a test.
+  \item[$\star$] Add a search provider (Exa, Jina, Bing) implementing \code{SearchProvider.search}.
+  \item[$\star\star$] Interview Coach agent: likely questions and model answers from the dossier and the offer,
+        written into each application folder.
+  \item[$\star\star$] Token bucket and TPM limiter in the LLM router, with tests.
+  \item[$\star\star$] Outcome tracking and calibration report (Brier score, reliability diagram).
+  \item[$\star\star$] A cost dashboard: price per model, cost per run and per application.
+  \item[$\star\star$] A weekly scheduled run (cron) that sends a digest of new high-match offers.
+  \item[$\star\star\star$] Parallel investigation of companies with a global rate limiter and correct checkpoints.
+  \item[$\star\star\star$] A cross-encoder re-ranker after hybrid retrieval; measure nDCG before and after.
+  \item[$\star\star\star$] Full GraphRAG: LLM-extracted entities, community detection, community summaries used by
+        the assistant.
+  \item[$\star\star\star$] Port the pipeline to LangGraph and write a comparison: what does the framework give, what
+        does it hide, what does it cost?
+\end{description}
+
+\section{Transferring the techniques}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}>{\raggedright}p{4.3cm}X@{}}
+\toprule
+\textbf{Technique} & \textbf{Elsewhere}\\
+\midrule
+Hybrid retrieval + MMR & legal search, internal documentation, scientific literature\\
+Structured dossiers & per-contract, per-patient (with consent), per-paper, per-supplier summaries\\
+Generator--critic loop & code generation with a reviewer, report writing with a fact-checker\\
+Plan--act--answer assistant & chat over any database, analytics assistant, help desk\\
+Fallback chains, quotas, breaker & any application depending on paid or unreliable APIs\\
+Checkpoints and idempotency & data pipelines, ETL, long scientific computations\\
+Fakes for tests & any system with external services\\
+Event bus + dashboard & monitoring of any long-running process\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Further reading}
+
+\begin{itemize}
+  \item Vaswani et al., \emph{Attention Is All You Need}, 2017.
+  \item Reimers \& Gurevych, \emph{Sentence-BERT}, 2019.
+  \item Lewis et al., \emph{Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks}, 2020.
+  \item Robertson \& Zaragoza, \emph{The Probabilistic Relevance Framework: BM25 and Beyond}, 2009.
+  \item Cormack, Clarke \& B\"uttcher, \emph{Reciprocal Rank Fusion}, SIGIR 2009.
+  \item Carbonell \& Goldstein, \emph{The Use of MMR, Diversity-Based Reranking}, SIGIR 1998.
+  \item Weinberger et al., \emph{Feature Hashing for Large Scale Multitask Learning}, ICML 2009.
+  \item Yao et al., \emph{ReAct: Synergizing Reasoning and Acting in Language Models}, 2022.
+  \item Madaan et al., \emph{Self-Refine}, 2023; Shinn et al., \emph{Reflexion}, 2023.
+  \item Zheng et al., \emph{Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena}, 2023.
+  \item Liu et al., \emph{Lost in the Middle: How Language Models Use Long Contexts}, 2023.
+  \item Edge et al., \emph{From Local to Global: A Graph RAG Approach}, 2024.
+  \item Nygard, \emph{Release It!} (circuit breakers, stability patterns), 2nd ed., 2018.
+  \item Kleppmann, \emph{Designing Data-Intensive Applications} (idempotency, event logs), 2017.
+\end{itemize}

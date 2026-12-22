@@ -10,3 +10,12 @@ my_profile/
 *.zip
 .pytest_cache/
 .backups/
+*.egg-info/
+
+# LaTeX build files
+*.aux
+*.log
+*.toc
+*.out
+*.fls
+*.fdb_latexmk

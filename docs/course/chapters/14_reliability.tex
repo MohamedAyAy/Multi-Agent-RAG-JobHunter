@@ -1,0 +1,118 @@
+\chapter[Reliability: checkpoints, resumption, focus]{Reliability: checkpoints, resumption, cancellation and focus}\label{ch:reliability}
+
+A run takes from minutes to hours and makes dozens of network calls. Wi-Fi drops, laptops sleep, quotas run out.
+A system that restarts from zero after each incident is unusable. This chapter shows how the project makes every
+interruption cheap.
+
+\section{Checkpointing named steps}
+
+The workflow is cut into small \textbf{named steps}, for example
+\begin{lstlisting}[style=plain]
+profile:summary     discovery:s0:d1     company:atlas-data-solutions:review1
+apply:atlas-data-solutions::data-engineer-junior-cdi:r0     focus:url:3fa9c2d1
+\end{lstlisting}
+\code{Checkpoints.run(step, fn)} returns the stored result if the step is done;
+otherwise it runs \code{fn}, stores the result and returns it.
+
+\begin{lstlisting}
+def run(self, step: str, fn):
+    check_cancel()                      # Stop takes effect between two steps
+    cached = self.get(step)             # stored output of a finished step?
+    if cached is not None:
+        return cached                   # resume: no work, no API call
+    emit("step_start", step=step)
+    self.save(step, None, status="running")
+    result = fn()
+    self.save(step, result)             # JSON in the checkpoints table
+    return result
+\end{lstlisting}
+
+This is \textbf{memoisation} keyed by (run id, step name) and persisted in SQLite. Two rules make it correct:
+
+\begin{enumerate}
+  \item A step's output must be \textbf{JSON-serialisable} and contain everything later steps need (hence the
+        typed contracts and \code{model_dump()}).
+  \item Side effects must be \textbf{idempotent} (Chapter~\ref{ch:kb}): a step interrupted after writing half its
+        offers is simply replayed.
+\end{enumerate}
+
+\begin{pitfall}[Non-deterministic step names]
+A step name must depend only on the inputs that define the step (a loop index, a company slug, a hash of a URL),
+never on time or randomness. Otherwise the resumed run would not find the stored steps.
+\end{pitfall}
+
+\section{Resuming}
+
+\code{jobhunter run --resume <run_id>} (or the ``Resume'' selector in the GUI) reruns the pipeline with the same run
+id. All finished steps return instantly from the checkpoints; LLM and search answers are also cached; only
+unfinished work is done. The test \code{test_crash_and_resume_reuses_finished_work} simulates a crash during the
+application phase and checks that resuming repeats neither discovery nor investigation. Focus targets are themselves
+stored in the checkpoint \code{focus:targets}, so a resumed focus run keeps its targets.
+
+\section{Cancellation: stopping a thread cleanly}
+
+In the GUI the pipeline runs in a background thread. Python cannot safely kill a thread from outside (it could die
+holding a lock or in the middle of a database write). The project uses \textbf{cooperative cancellation}:
+
+\begin{itemize}
+  \item the Stop button sets a flag, \code{utils.CANCEL} (a \code{threading.Event});
+  \item \code{check_cancel()} raises \code{RunCancelled} if the flag is set; it is called before each checkpointed
+        step and inside search retries;
+  \item the project's \code{sleep} waits on the event instead of \code{time.sleep}, so a long rate-limit wait wakes up
+        immediately;
+  \item \code{RunCancelled} derives from \code{KeyboardInterrupt}, so it follows exactly the same path as Ctrl+C:
+        the run is marked \emph{interrupted} and can be resumed.
+\end{itemize}
+
+\section{Skipping stages and focus mode}
+
+Version 2 adds two ways to \emph{shape} a run, both built on the mechanisms above.
+
+\begin{description}
+  \item[Skip.] A stage (discovery, investigation, applications) can be excluded before the run (\code{--skip},
+        \code{--only-offers}, the stage check boxes) or cut while it runs (``Skip phase'' button, which adds the
+        current stage to \code{utils.SKIP_PHASES}). Each loop asks \code{_skipping(stage)} before an iteration and
+        continues with what has been gathered. On a resumed run, \code{--skip discovery} means ``stop searching, use
+        the offers already found''.
+  \item[Focus.] \code{FocusTargets} (offer URLs, pasted texts, companies, keys of stored offers) replace exploration.
+        Each target is processed in its own checkpointed step, and the listed companies are always investigated.
+\end{description}
+
+\begin{sebox}[Separation of mechanism and policy]
+Checkpoints, idempotent writes and cancellation points are \emph{mechanisms}. ``Resume'', ``Stop'', ``Skip'' and
+``Focus'' are \emph{policies} built on them in a few lines each. Investing in good mechanisms early makes later
+features cheap; this is why version 2 could add skipping and focus mode without restructuring the pipeline.
+\end{sebox}
+
+\section{Determinism for testing: fakes}
+
+LLM outputs vary, so tests that call real models are slow, costly and flaky. The project separates two questions:
+
+\begin{itemize}
+  \item \textbf{Does the system work?} (routing, loops, checkpoints, storage, reports, skipping, focus, assistant)
+        $\to$ tested with a \textbf{deterministic fake LLM} (\file{llm/mock.py}), which answers each task by
+        simple rules, and a \textbf{fake web} of fictional companies (\file{search/mock.py}): a good company, a
+        start-up with high pressure, a betting company that fails the example ethical rule, and a scam.
+  \item \textbf{Is the output good?} $\to$ needs real models and human evaluation (Chapter~\ref{ch:scoring}).
+\end{itemize}
+
+The suite (34 tests, about 3 seconds) checks, among others, that the betting company and the scam are excluded, that
+a crash and resume reuses finished work, that a second run starts from memory and never repeats a query, that
+skipping and focus mode behave as specified, that the assistant uses past results, and that quota errors are parsed.
+
+\begin{reuse}
+For any long-running AI pipeline: name your steps, persist their outputs, make writes idempotent, check a
+cancellation flag between steps, and build a fake of every external service so that the whole control flow runs
+offline in seconds.
+\end{reuse}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Start \code{jobhunter demo}, press Ctrl+C during the application phase, then resume. Which steps are
+        skipped? (Look for ``checkpoint\_skip'' in \file{data/traces/<run>.jsonl}.)
+  \item[$\star\star$] Write a test that sets \texttt{utils.SKIP\_PHASES = \{"investigation"\}} after the first company and
+        checks that no further company step is run.
+  \item[$\star\star\star$] Parallelise the investigation of companies with a thread pool while keeping checkpoints,
+        cancellation and a \emph{global} rate limiter correct.
+\end{enumerate}
+\end{exercises}

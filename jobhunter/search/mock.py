@@ -33,7 +33,7 @@ COMPANIES = {
             ("tech_stack", 0.2, 0.8, "Uses Python, PyTorch, HuggingFace, Airflow and PostgreSQL."),
             ("recruitment_process", 0.1, 0.7, "Process: HR call, technical test (Python/SQL), interview with the "
                                               "tech lead."),
-            ("ethics", 0.5, 0.8, "Activity: data analytics software and consulting; no banking or alcohol "
+            ("ethics", 0.5, 0.8, "Activity: data analytics software and consulting; no gambling or tobacco "
                                  "related products."),
             ("contact", 0.0, 0.9, "Recruiting email: stages@atlasdata.example"),
         ],
@@ -57,16 +57,16 @@ COMPANIES = {
             ("contact", 0.0, 0.9, "Careers: careers@sahararobotics.example"),
         ],
     },
-    "Nimbus Bank": {
-        "url": "mock://nimbusbank.example",
+    "Nimbus Bet": {
+        "url": "mock://nimbusbet.example",
         "offers": [
-            ("Stage PFE Data Analyst - Credit Scoring", "Casablanca", "PFE",
+            ("Stage PFE Data Analyst - Player Retention", "Casablanca", "PFE",
              "Python; SQL; Statistics; Power BI", "Python, SQL Server, Power BI",
-             "Improve the interest-based consumer credit scoring model.", "rh@nimbusbank.example"),
+             "Increase the retention of online sports-betting players.", "rh@nimbusbet.example"),
         ],
         "facts": [
-            ("overview", 0.2, 0.9, "Nimbus Bank is a conventional retail bank."),
-            ("ethics", -0.9, 0.9, "Core business is interest-based (riba) lending and conventional credit."),
+            ("overview", 0.2, 0.9, "Nimbus Bet runs an online sports-betting platform."),
+            ("ethics", -0.9, 0.9, "Core business is online gambling and sports betting."),
             ("pfe_hiring", 0.5, 0.6, "Large PFE program, about 30% of interns hired."),
             ("salary", 0.6, 0.6, "PFE interns paid 5000 MAD per month."),
         ],
@@ -99,9 +99,10 @@ class MockSearch(SearchProvider):
         self.pages: dict[str, str] = {}
         self.board_results: list[SearchResult] = []
         self.company_results: dict[str, list[SearchResult]] = {}
+        self.careers: dict[str, SearchResult] = {}
         # job boards: each board lists a different subset of offers
         boards = {
-            "mock://jobboard.example/data-pfe": ["Atlas Data Solutions", "Nimbus Bank", "QuickCash Recrutement"],
+            "mock://jobboard.example/data-pfe": ["Atlas Data Solutions", "Nimbus Bet", "QuickCash Recrutement"],
             "mock://jobboard.example/vision": ["Sahara Robotics", "Atlas Data Solutions"],
         }
         for url, comps in boards.items():
@@ -121,11 +122,17 @@ class MockSearch(SearchProvider):
                 res.append(SearchResult(title=f"{c} - avis et informations ({i // 3})", url=url,
                                         snippet=f"Informations sur {c}", provider="mock"))
             self.company_results[c.lower()] = res
+            careers = f"{info['url']}/careers"
+            self.pages[careers] = f"Careers at {c}\n\n" + "\n\n".join(_offer_block(c, o) for o in info["offers"])
+            self.careers[c.lower()] = SearchResult(title=f"{c} - carrières / offres", url=careers,
+                                                   snippet=f"Offres d'emploi et de stage chez {c}", provider="mock")
 
     def search(self, query: str, n: int) -> list[SearchResult]:
         q = query.lower()
         for name, res in self.company_results.items():
             if name in q or name.split()[0] in re.findall(r"\w+", q):
+                if "offre" in q or "carrières" in q:  # focus mode: the company's own job page
+                    return [self.careers[name], *res][:n]
                 return res[:n]
         if "vision" in q or "robot" in q:
             return self.board_results[::-1][:n]

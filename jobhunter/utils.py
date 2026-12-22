@@ -47,6 +47,8 @@ console = _Console(highlight=False)
 
 # ----------------------------------------------------------------------------- cancellation
 CANCEL = threading.Event()
+SKIP_PHASES: set[str] = set()  # phases the user asked to cut short while the run is going (GUI button)
+STAGES = ("discovery", "investigation", "applications")
 
 
 class RunCancelled(KeyboardInterrupt):

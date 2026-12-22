@@ -207,9 +207,11 @@ class MockLLM:
         fb = _json(_tag(u, "evaluator_feedback"), {})
         skills = list(summary.get("top_skills", []))
         gaps = [g for g in fb.get("keyword_gaps", []) if g.lower() in evidence.lower()]
-        skills += [g for g in gaps if g not in skills]
-        projects = re.findall(r"\[(?:[^\]>]*> )?([^\]>]+)\]", evidence)
-        projects = [p for p in dict.fromkeys(projects) if p.lower() not in ("skills", "education", "languages")][:3]
+        skills += [g for g in gaps if g.lower() not in {x.lower() for x in skills}]
+        skills = list(dict.fromkeys(skills))
+        heads = [h.split(" > ") for h in re.findall(r"\[([^\]]+)\]", evidence)]
+        projects = [h[-1].strip() for h in heads if len(h) >= 2 and h[-2].strip().lower() == "projects"]
+        projects = list(dict.fromkeys(projects))[:3]
         cv = (f"# {summary.get('full_name', 'Candidate')}\n\n**{offer.get('title', '')}** candidate\n\n"
               f"## Skills\n{', '.join(skills)}\n\n## Projects\n" +
               "\n".join(f"- **{p}**" for p in projects) + "\n\n## Education\n" + summary.get("education", ""))
@@ -241,3 +243,37 @@ class MockLLM:
         ctx = _tag(u, "excerpts")
         urls = re.findall(r"\((mock://[^)]+|https?://[^)]+)\)", ctx)
         return {"answer": ctx[:500] or "I do not know.", "sources": urls[:3]}
+
+    # ---------------------------------------------------------------- assistant
+    def t_assistant_plan(self, u: str) -> dict:
+        msg = _tag(u, "message")
+        low = msg.lower()
+        focus = _tag(u, "focus")
+        calls = []
+        for c in ("Atlas Data Solutions", "Sahara Robotics", "Nimbus Bet", "QuickCash Recrutement"):
+            if c.lower().split()[0] in low or (focus != "none" and c in focus and "it" in low.split()):
+                calls.append({"tool": "company_dossier", "argument": c})
+        if any(w in low for w in ("offer", "offre", "stage", "pfe", "best", "meilleur")):
+            calls.append({"tool": "list_offers", "argument": ""})
+        if any(w in low for w in ("cv", "letter", "lettre", "score", "panel", "application")):
+            calls.append({"tool": "applications", "argument": ""})
+        if not calls:
+            calls.append({"tool": "search_knowledge", "argument": msg})
+        return {"tool_calls": calls[:4], "reasoning": "keyword routing (mock)"}
+
+    def t_assistant_answer(self, u: str) -> dict:
+        looks = _tag(u, "lookups")
+        # keep readable fact lines only (skip raw JSON dumps), as short bullets
+        lines = []
+        for ln in looks.replace(" - [", "\n[").splitlines():
+            ln = ln.strip().lstrip("- ")
+            if not ln or ln.endswith(":") or ln.startswith("## ") or '{"' in ln or ln.startswith("status:"):
+                continue
+            lines.append("- " + (ln if len(ln) < 220 else ln[:217] + "..."))
+        lines = lines[:8]
+        urls = re.findall(r"(mock://[^\s)\"',]+|https?://[^\s)\"',]+)", looks)
+        return {"answer": "Here is what the knowledge base says:\n\n" + "\n".join(lines) if lines
+                else "I found nothing about that yet.",
+                "sources": list(dict.fromkeys(urls))[:4],
+                "suggestions": ["Which offer should I apply to first?", "What are the red flags of this company?"]}
+

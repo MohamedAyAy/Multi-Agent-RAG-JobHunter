@@ -37,9 +37,30 @@ it is good enough. Everything the agents learn is stored in a local knowledge ba
 The "unseen" memory lives in `data/jobhunter.db` (plus `data/traces/<run_id>.jsonl`, a readable log of every
 agent request and answer).
 
+## What's new in 2.0
+
+* **Works with a Gemini key only.** Web search no longer depends on DuckDuckGo alone: when it times out or is
+  blocked (403), the search falls back to **Google Search through Gemini grounding** (same `GEMINI_API_KEYS`,
+  ~500 free grounded searches per day). Retries, a per-provider circuit breaker and an automatic "relaxed" retry of
+  queries that return nothing make slow Wi-Fi and anti-bot pages much less painful. Default models are Gemini 3.x
+  (3.5 Flash, 3.5 / 3.1 Flash-Lite) with 2.5 models as fallbacks.
+* **Quotas & limits panel** for every AI model and search provider: used today / this minute / this month,
+  what is left, the limit (yours, or learned from Google's own 429 errors), and **when it resets** (midnight
+  Pacific time for Gemini). A model that is out of quota is skipped *before* it fails.
+* **Choose the stages**: find offers / investigate companies / write CV & letters. *Only offers* mode, a
+  **Skip phase** button during a run, and on a resume you can skip the rest of a stage and work with what was
+  already found.
+* **Focus mode**: give your own offer links, pasted offers, companies, or offers already in the knowledge base,
+  and the system works only on those (no open exploration).
+* **Assistant** (a 6th agent): chat about companies, offers and applications; it searches everything stored from
+  past runs, shows what it looked up and cites its sources. GUI tab *Assistant* or `jobhunter chat`.
+* Neutral demo data (candidate *Ahmad Ahmad*, generic example rules), so the project fits anyone.
+
+See [CHANGELOG.md](CHANGELOG.md) for details. A 75-page course explaining every technique used here is in [docs/course/MultiRAG_course.pdf](docs/course/MultiRAG_course.pdf).
+
 ---
 
-## 0. Graphical interface (new in 1.1)
+## 0. Graphical interface
 
 Everything can be done from a browser window instead of the terminal (the CLI still works exactly as before):
 
@@ -53,20 +74,31 @@ jobhunter gui --workdir ~/jobhunt            # folder that holds .env, config/, 
 
 | Tab | What you can do |
 |---|---|
-| **Dashboard** | Start a real run or the **offline demo**, resume an interrupted run, override the hyper-parameters for one run, **Stop** (takes effect after the current step, resumable). Live view of the **6 phases**, the **5 agents** (working / calling a model / waiting for quota / error, current task, model, calls, tokens in/out, cache hits, average latency), **tokens over time** and **per agent**, **CPU and RAM** of the laptop and of the app (+ network speed), **API quotas** per provider, the latest LLM calls, the workflow steps and the live log. |
+| **Dashboard** | Choose **Explore** (search the web), **Focus** (only your offers/companies) or the **offline demo**; tick the **stages to run**; resume an interrupted run, override the hyper-parameters for one run, **Stop** (takes effect after the current step, resumable), **Skip phase** (go on with what the current phase already found). Live view of the **6 phases**, the **5 agents** (working / calling a model / waiting for quota / error, current task, model, calls, tokens in/out, cache hits, average latency), **tokens over time** and **per agent**, **CPU and RAM** of the laptop and of the app (+ network speed), the **Quotas & limits** panel (one card per model and per search provider), the latest LLM calls, the workflow steps and the live log. |
 | **Settings** | **API keys** (.env, hidden fields with a show button), **models & settings** (fallback chain per agent, rate limits, search, hyper-parameters, RAG; form *or* full YAML editor with validation), **master profile** (Markdown editor with live preview, word/section counter, load from file), **conditions** (chips and text areas, or YAML), **check setup** (same as `jobhunter doctor`, optional model ping). Saves keep your YAML comments and a backup goes to `.backups/`. |
 | **Results** | Pick any run (real or demo): candidate summary and counters, ranked applications with probabilities, each **CV and cover letter rendered** (+ printable page → *Save as PDF*), the **recruiter panel** (scores per persona, scores per rewrite round, strengths/weaknesses, *claims not backed by your profile*), targeting strategy, email; **company dossiers** with coloured ethics / scam / pressure / PFE→hire badges; **all offers** in a sortable, filterable grid; summary report; token usage; **download the whole run as a zip**. |
+| **Assistant** | Chat with the assistant agent about your results: *“Summarise my best offers”*, *“What are the red flags of Atlas Data Solutions?”*, *“How can I improve my weakest application?”*. Optional focus on some companies/offers, past conversations kept, each answer lists its sources and what was looked up. *Demo data* lets you try it without a run. |
 | **Knowledge base** | Counters, every company remembered, **ask a question** to the knowledge base (RAG Q&A), export/import knowledge packs, re-index embeddings. |
 
 | Results: recruiter panel | Settings: models and hyper-parameters |
 |---|---|
 | ![Results](docs/screenshots/gui_results.png) | ![Settings](docs/screenshots/gui_settings.png) |
+| **Assistant** | **Focus mode** |
+| ![Assistant](docs/screenshots/gui_assistant.png) | ![Focus mode](docs/screenshots/gui_focus.png) |
 
-About the **quota** column: “requests last minute” is counted by the app against the `rpm` you set; “left today”
-appears when you set the provider's daily cap as `rpd` in Settings (free tiers change often, so the app cannot know
-it); “provider says” shows the remaining requests/tokens that **Groq, OpenAI, OpenRouter or Anthropic** return in
-their rate-limit headers after each call. **Gemini sends no such headers**, so for Gemini rely on `rpd` and on
-[AI Studio](https://aistudio.google.com/usage).
+About the **Quotas & limits** panel. Each model card shows *requests today*, *requests this minute* and *tokens
+this minute*, as bars against the limit, the time of the next reset and a status (available / resting / out of quota
+until …). The counts come from the app's own log of calls; the **limits** come from three places, in this order:
+1. what you type in *Settings → Models → Per-model limits* (`llm.limits` in settings.yaml; copy them from
+   [AI Studio → Usage & limits](https://aistudio.google.com/usage), they differ per account);
+2. what Google tells the app when it refuses a call (a 429 error names the quota, its value and the retry delay):
+   the app **learns** it, shows it and skips that model until the reset;
+3. the remaining requests/tokens that Groq, OpenAI, OpenRouter or Anthropic send in their rate-limit headers
+   (Gemini sends none).
+
+Search cards show today's and this month's searches per provider against `search.daily_caps` /
+`search.monthly_caps`, failures, and whether a provider is resting after repeated errors. Gemini's daily quotas reset
+at **midnight Pacific time** (09:00 in Morocco in winter); the cards show the local time.
 
 Why NiceGUI: it is pure Python (no separate JavaScript project to build), renders a modern web UI (Vue/Quasar +
 ECharts + AG Grid) in your browser, and **pushes updates over a websocket**, so the dashboard changes while the
@@ -170,7 +202,7 @@ Then (in the GUI's **Settings** tab, or with a text editor):
    project or experience. Longer and more detailed is better: the agents select what fits each offer. **Never write
    anything false**: the adapter only uses this file and the evaluator flags unsupported claims.
 3. Edit **`my_profile/conditions.yaml`**: offer types, cities, excluded companies/keywords, your ethical rules in
-   plain language (e.g. riba-based banking, alcohol, gambling), dealbreakers.
+   plain language (whatever matters to you: religion, ecology, sectors you refuse...), dealbreakers.
 4. Check everything: `jobhunter doctor --ping`
 5. Run: `jobhunter run`
 
@@ -193,6 +225,11 @@ spread the roles over several providers (the default config already does), and r
 is not a disaster: the run stops cleanly and `jobhunter run --resume <id>` continues the next day from the last
 finished step, with every previous answer served from the cache.
 
+**Only a Gemini key?** That is enough for everything: the agents use Gemini models, and web search uses DuckDuckGo
+first and **Google Search through Gemini grounding** as fallback (`search.fallbacks: [gemini]`, the default). You
+can also put `provider: gemini` to use it first. Grounding is free for about 500 requests per day on Gemini 2.5
+Flash / Flash-Lite (Dec 2026; Gemini 3 models have no free grounding, so `search.gemini_model` stays a 2.5 model).
+
 **Search** works without any key (DuckDuckGo through the `ddgs` library). For more reliable results, use a search
 API with a free monthly allowance and set `search.provider` in `config/settings.yaml`
 ([comparison of free search APIs, Dec 2026](https://costbench.com/best/free-search-apis-for-ai-agents/)):
@@ -200,6 +237,7 @@ API with a free monthly allowance and set `search.provider` in `config/settings.
 | `search.provider` | Key in `.env` | Free allowance (Dec 2026, may change) |
 |---|---|---|
 | `duckduckgo` (default) | none | unofficial, may throttle if you search a lot |
+| `gemini` | `GEMINI_API_KEYS` (same key as the models) | ~500 grounded searches / day, resets at midnight Pacific |
 | `tavily` | `TAVILY_API_KEYS` | ~1 000 credits / month |
 | `brave` | `BRAVE_API_KEYS` | monthly credit ≈ 1 000 searches (card required) |
 | `serper` | `SERPER_API_KEYS` | 2 500 queries at sign-up |
@@ -214,12 +252,18 @@ Everything is in `config/settings.yaml` (commented). The important parts:
 ```yaml
 llm:
   roles:            # ordered fallback chains "provider:model"
-    orchestrator: ["gemini:gemini-2.5-flash", "groq:openai/gpt-oss-120b", "ollama:qwen3:4b"]
-    searcher:     ["groq:llama-3.1-8b-instant", "gemini:gemini-2.5-flash-lite", "ollama:qwen3:1.7b"]
-    analyser:     ["gemini:gemini-2.5-flash-lite", "groq:openai/gpt-oss-20b", "ollama:qwen3:4b"]
-    adapter:      ["gemini:gemini-2.5-flash", "groq:openai/gpt-oss-120b", "ollama:qwen3:4b"]
-    evaluator:    ["groq:openai/gpt-oss-120b", "gemini:gemini-2.5-flash", "ollama:qwen3:4b"]
+    orchestrator: ["gemini:gemini-3.5-flash", "gemini:gemini-2.5-flash", "groq:openai/gpt-oss-120b", "ollama:qwen3:4b"]
+    searcher:     ["gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:llama-3.1-8b-instant", "ollama:qwen3:1.7b"]
+    analyser:     ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-20b", "ollama:qwen3:4b"]
+    adapter:      ["gemini:gemini-3.5-flash", "gemini:gemini-2.5-flash", "groq:openai/gpt-oss-120b", "ollama:qwen3:4b"]
+    evaluator:    ["gemini:gemini-3.5-flash", "gemini:gemini-2.5-flash", "groq:openai/gpt-oss-120b", "ollama:qwen3:4b"]
+    assistant:    ["gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b", "ollama:qwen3:4b"]
+  limits:           # optional, per model: copy from AI Studio (else learned from the first 429)
+    gemini:gemini-3.5-flash: {rpm: 10, rpd: 250}
 ```
+
+Google counts free quotas **per model**, so a chain of several Gemini models multiplies what one key can do per
+day. Models without a key are skipped automatically.
 
 Model names change: check each provider's model list and edit freely. Any OpenAI-compatible endpoint can be added
 under `llm.providers` (base URL + env variable holding the keys). Tip: give the **evaluator a different model family
@@ -276,10 +320,18 @@ Then set `fetch.use_playwright: true`. Pages whose static HTML is empty are re-r
 ```bash
 jobhunter run                          # full pipeline with my_profile/*
 jobhunter run --resume 20261211-1830-ab12   # continue an interrupted/failed run
+jobhunter run --only-offers           # find and rank offers, no company investigation, no CV/letters
+jobhunter run --skip applications      # stages: discovery | investigation | applications
+jobhunter run --resume <id> --skip discovery   # resume, but stop searching and use the offers found so far
+jobhunter run --offer-url https://... --offer-url https://...   # FOCUS: only these offers
+jobhunter run --offer-file offer1.txt --company "Atlas Data Solutions"  # FOCUS: pasted offer + a company
+jobhunter run --offer-key <key>        # FOCUS: offers already in the knowledge base (see kb offers)
 jobhunter runs                         # list runs and how many steps are done
 jobhunter doctor [--ping]              # check keys, search, embeddings, Ollama
 jobhunter kb stats                     # what the knowledge base contains
 jobhunter kb companies                 # every company investigated so far + judgements
+jobhunter kb offers                    # every offer stored, with its key
+jobhunter chat [--focus "Atlas Data Solutions"]   # talk with the assistant about your results
 jobhunter kb ask "Do interns get hired at Atlas Data Solutions?"   # RAG Q&A over collected knowledge
 jobhunter kb export pack.zip           # share public knowledge with trusted friends
 jobhunter kb import friend_pack.zip    # merge a friend's knowledge
@@ -295,9 +347,9 @@ jobhunter gui                          # graphical interface (section 0)
 
 | Problem in the spec | What the code does |
 |---|---|
-| 1. Search engines block bots | Official/legal search APIs (DuckDuckGo via `ddgs`, Tavily, Brave, Serper, self-hosted SearXNG) behind one interface, with a 7-day cache. No CAPTCHA solving or "undetected" browsers (against search engines' terms of service and an endless arms race). |
+| 1. Search engines block bots | Official/legal search APIs (DuckDuckGo via `ddgs`, Google Search via Gemini grounding, Tavily, Brave, Serper, self-hosted SearXNG) behind one router: fallback chain, retries, circuit breaker, relaxed retry of empty queries, daily/monthly caps, 7-day cache. No CAPTCHA solving or "undetected" browsers (against search engines' terms of service and an endless arms race). |
 | 2. Local vs API LLMs | Measured verdict above; any OpenAI-compatible provider; per-agent fallback chains ending with Ollama. |
-| 2/4. API limits, several keys | Key pools per provider, client-side requests-per-minute limiter, automatic rotation on HTTP 429, cool-down, fallback to the next model. |
+| 2/4. API limits, several keys | Key pools per provider, client-side requests-per-minute limiter, per-model limits (set or learned from 429 errors) so exhausted models are skipped until their reset, automatic key rotation, cool-down, fallback to the next model. |
 | 3. Context window | Typed, compressed **company dossiers** instead of raw pages; hybrid retrieval (BM25 + vectors + RRF + MMR) with a token budget; contextual compression of long pages; compact JSON schema hints. |
 | 4. Same work done twice | Cross-run memory: known companies start from their stored dossier; past queries are never repeated; `kb export/import` shares public knowledge (never your profile or CVs). |
 | 5. Wi-Fi/crash/shutdown | Every step is checkpointed in SQLite; LLM and search answers are cached; `--resume` continues from the last finished step. |
@@ -313,14 +365,15 @@ jobhunter/
   config.py              settings.yaml + .env loading
   models.py              Pydantic data contracts exchanged by agents
   prompts.py             all system prompts
-  agents/                orchestrator, searcher, analyser, adapter, evaluator
+  agents/                orchestrator, searcher, analyser, adapter, evaluator, assistant (chat)
   llm/client.py          LLM router: providers, key rotation, rate limits, cache, JSON self-repair
+  quota.py               quota book: limits (set/learned), usage counts, reset times
   llm/json_utils.py      robust JSON extraction + compact schema hints
   llm/mock.py            deterministic fake LLM (demo + tests)
   rag/store.py           SQLite knowledge base (all tables)
   rag/embeddings.py      fastembed / Ollama / hashing embedders
   rag/retriever.py       chunking, hybrid search (BM25 + dense + RRF + MMR)
-  search/providers.py    search APIs + cache
+  search/providers.py    search providers (incl. Gemini grounding) + router (fallbacks, caps, cache)
   search/fetch.py        polite page download + text extraction
   search/mock.py         offline fake web (fictional companies)
   pipeline/runner.py     the workflow and its feedback loops
@@ -334,6 +387,8 @@ jobhunter/
   gui/settings_page.py   .env / settings.yaml / profile / conditions editors, setup check
   gui/results.py         results viewer
   gui/knowledge.py       knowledge-base page
+  gui/assistant_page.py  chat with the assistant
+  gui/quota_panel.py     quotas & limits cards
   gui/workspace.py       reading/writing your files (keeps YAML comments, makes backups)
   templates/             settings.yaml, profile and conditions examples, env.example
 tests/                   pytest suite (runs offline in ~3 s)
@@ -346,7 +401,9 @@ tests/                   pytest suite (runs offline in ~3 s)
 | `No model available for role ...` | No key for any model of that role, or all are rate-limited. Run `jobhunter doctor --ping`; add a key or another provider; or wait and `--resume`. |
 | `HTTP 404 model not found` in the trace | The model name changed: update `llm.roles` in `config/settings.yaml`. |
 | Many `blocked:403` / `robots` in `data/traces/*.jsonl` | Normal for LinkedIn/Indeed: the snippet is used instead. Prefer a search API and company career pages. |
-| DuckDuckGo returns nothing | It throttles heavy use: wait, or switch to `tavily`/`brave`/`searxng`. |
+| `search failed ... timed out` / 403 from DuckDuckGo engines | Slow Wi-Fi or anti-bot throttling. The router retries, then uses `search.fallbacks` (Gemini grounding by default). Raise `search.timeout` to 25-30 s on slow connections; try `ddgs_backend: "duckduckgo,bing"`. |
+| A Gemini model shows *out of quota until …* | Its free daily quota is used; the next model of the chain is used meanwhile. Add more models to the chain, or wait for the reset time shown. |
+| DuckDuckGo returns nothing | It throttles heavy use: wait, or switch to `gemini`/`tavily`/`brave`/`searxng`. |
 | Embedder download fails | Check your connection to huggingface.co, or temporarily set `rag.embedder: hashing`. After switching back, run `jobhunter kb reindex`. |
 | `jobhunter gui`: “address already in use” | Another program uses port 8080: `jobhunter gui --port 8090`. |
 | GUI shows “Connection lost” | The `jobhunter gui` process was stopped (closed terminal). Start it again; finished runs are on disk, an interrupted run can be resumed from the Dashboard. |

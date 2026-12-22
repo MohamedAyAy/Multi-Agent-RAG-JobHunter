@@ -37,8 +37,8 @@
 A final-year engineering student wants to:
 
 1. **find** relevant offers (PFE internships, pré-embauche, CDI…);
-2. **know** the companies: what they do, whether they respect personal ethical rules (e.g. no interest-based
-   banking), work pressure, salary, whether it might be a scam, and how likely an intern is to be hired;
+2. **know** the companies: what they do, whether they respect the user's personal ethical rules (e.g. no gambling
+   companies), work pressure, salary, whether it might be a scam, and how likely an intern is to be hired;
 3. **apply well**: a CV and a cover letter tailored to each company, highlighting the right projects;
 4. **get honest criticism** of the application from the point of view of HR, a tech lead and a manager;
 5. **remember** everything, so the next search starts from what is already known.
@@ -654,8 +654,8 @@ LLM outputs vary, so tests that call real models are slow, costly and flaky. The
 
 * **Does the system work?** (routing, loops, checkpoints, storage, reports) → tested with a **deterministic fake
   LLM** (`llm/mock.py`) and a **fake web** of four fictional companies (`search/mock.py`): a good company, a start-up
-  with high pressure, a conventional bank (fails an interest-based-lending rule) and a scam. The suite
-  (`pytest`, ~2 s) checks that the bank and the scam are excluded, that resuming after a crash reuses finished work,
+  with high pressure, a betting company (fails the example no-gambling rule) and a scam. The suite
+  (`pytest`, ~2 s) checks that the betting company and the scam are excluded, that resuming after a crash reuses finished work,
   that a second run starts from memory and never repeats a query, and that knowledge export/import works.
 * **Is the output good?** → requires evaluation with real models (below).
 
@@ -700,8 +700,8 @@ regression from panel score and match score to the observed interview rate) — 
   choose; read their data-retention policies. `kb export` never includes the profile, CVs or runs.
 * **Honesty of applications.** Generated CVs must not contain invented claims; the adapter is constrained to the
   evidence and the evaluator flags unsupported claims. The user remains responsible for proofreading.
-* **User-defined ethics.** The ethics verdict applies *only the rules the user wrote* (e.g. avoiding interest-based
-  finance or alcohol). The system does not impose a moral framework; it makes the user's own criteria checkable
+* **User-defined ethics.** The ethics verdict applies *only the rules the user wrote* (e.g. avoiding gambling
+  or tobacco companies). The system does not impose a moral framework; it makes the user's own criteria checkable
   and shows the evidence.
 * **Bias.** A simulated recruiter inherits biases from its training data (names, schools, gender). Its scores are
   advice, not truth.

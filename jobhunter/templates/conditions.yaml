@@ -20,12 +20,13 @@ excluded_keywords:             # an offer containing one of these words is dropp
   - "senior"
   - "10 ans d'expérience"
 
-# Your ethical rules, in plain language. The agents check each company AGAINST THESE
-# RULES ONLY and report: compliant / doubtful / non_compliant / unknown + reasoning.
+# Your ethical rules, in plain language (personal values, religion, ecology, politics...).
+# The agents check each company AGAINST THESE RULES ONLY and report:
+# compliant / doubtful / non_compliant / unknown + reasoning.  Leave the list empty if you have none.
+# The two rules below are only examples: replace them with your own.
 ethical_rules:
-  - "Avoid companies whose core business is interest-based lending (riba): conventional banks, consumer credit companies, conventional insurance."
-  - "Avoid companies producing or selling alcohol, gambling or adult content."
-  - "Islamic (participative) banks and fintechs that do not rely on interest are acceptable."
+  - "Avoid companies whose core business is gambling or betting."
+  - "Avoid companies with documented labour-law violations (unpaid overtime, unpaid interns)."
 
 dealbreakers:
   - "Unpaid internship"

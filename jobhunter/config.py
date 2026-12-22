@@ -25,6 +25,7 @@ class ProviderCfg(BaseModel):
     json_mode: bool = False
     timeout: float = 120.0
     rpd: int = 0                     # optional daily request cap you know of (dashboard shows what is left)
+    daily_reset_tz: str = ""         # time zone of the daily reset ("" = gemini: America/Los_Angeles, else UTC)
     simulated_latency: float = 0.0   # mock provider only: fake seconds per call (makes the GUI demo watchable)
 
     def resolved_keys(self) -> list[str]:
@@ -38,6 +39,9 @@ class ProviderCfg(BaseModel):
 class LLMCfg(BaseModel):
     providers: dict[str, ProviderCfg] = Field(default_factory=dict)
     roles: dict[str, list[str]] = Field(default_factory=dict)
+    # per-model free-tier limits, e.g. {"gemini:gemini-3.5-flash": {"rpm": 10, "rpd": 250, "tpm": 250000}}
+    # (0/missing = unknown; limits are also learned automatically from the provider's 429 answers)
+    limits: dict[str, dict[str, int]] = Field(default_factory=dict)
     temperature: float = 0.3
     max_output_tokens: int = 4096
     max_retries_per_target: int = 3
@@ -47,11 +51,30 @@ class LLMCfg(BaseModel):
 
 class SearchCfg(BaseModel):
     provider: str = "duckduckgo"
+    fallbacks: list[str] = Field(default_factory=list)  # tried in order when the main provider fails
     region: str = "wt-wt"
     searxng_url: str = "http://localhost:8888"
     results_per_query: int = 6
     pages_per_query: int = 3
     cache_days: int = 7
+    timeout: float = 15.0                 # seconds per request (slow Wi-Fi: raise it)
+    retries: int = 1                      # extra attempts on a network error, per provider
+    relax_empty_queries: bool = True      # no result -> retry once without site:/intitle:/quotes
+    ddgs_backend: str = "auto"            # ddgs engines, e.g. "duckduckgo,bing,brave" (auto = library default)
+    gemini_model: str = "gemini-2.5-flash-lite"   # model used for Google-Search grounding ("gemini" provider)
+    daily_caps: dict[str, int] = Field(default_factory=lambda: {"gemini": 500})   # requests/day you may use
+    monthly_caps: dict[str, int] = Field(default_factory=dict)                     # e.g. {"tavily": 1000}
+    max_consecutive_failures: int = 3     # circuit breaker: then the provider rests for `cooldown_seconds`
+    cooldown_seconds: float = 300
+
+    @property
+    def chain(self) -> list[str]:
+        out: list[str] = []
+        for p in [self.provider, *self.fallbacks]:
+            p = (p or "").strip().lower()
+            if p and p not in out:
+                out.append(p)
+        return out
 
 
 class FetchCfg(BaseModel):
@@ -117,8 +140,9 @@ class Settings(BaseModel):
         s = self.model_copy(deep=True)
         s.llm.providers.setdefault("mock", ProviderCfg(api_keys=["mock"]))
         s.llm.roles = {r: ["mock:mock-model"] for r in
-                       ("orchestrator", "searcher", "analyser", "adapter", "evaluator")}
+                       ("orchestrator", "searcher", "analyser", "adapter", "evaluator", "assistant")}
         s.search.provider = "mock"
+        s.search.fallbacks = []
         s.fetch.delay_per_domain = 0
         s.rag.embedder = "hashing"
         return s

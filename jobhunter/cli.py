@@ -77,11 +77,28 @@ def run(
     queries_per_round: Optional[int] = typer.Option(None),
     max_companies: Optional[int] = typer.Option(None),
     max_applications: Optional[int] = typer.Option(None),
-    search_provider: Optional[str] = typer.Option(None, help="duckduckgo|tavily|brave|serper|searxng|mock"),
+    search_provider: Optional[str] = typer.Option(None, help="duckduckgo|gemini|tavily|brave|serper|searxng|mock"),
     mock: bool = typer.Option(False, help="offline: fake LLM + fake web"),
+    skip: list[str] = typer.Option([], "--skip", help="stage to skip: discovery | investigation | applications "
+                                                     "(repeatable; on --resume it cuts that phase short)"),
+    only_offers: bool = typer.Option(False, help="find and rank offers only (= --skip investigation --skip "
+                                                 "applications)"),
+    offer_url: list[str] = typer.Option([], "--offer-url", help="FOCUS MODE: an offer link (repeatable)"),
+    offer_file: list[Path] = typer.Option([], "--offer-file", help="FOCUS MODE: a text file with one pasted offer"),
+    company: list[str] = typer.Option([], "--company", help="FOCUS MODE: a company to investigate (repeatable)"),
+    offer_key: list[str] = typer.Option([], "--offer-key", help="FOCUS MODE: an offer already in the knowledge "
+                                                               "base (see `jobhunter kb offers`)"),
 ):
-    """Run the full pipeline (or resume an interrupted run)."""
+    """Run the full pipeline (or resume an interrupted run).
+
+    Focus mode: give --offer-url / --offer-file / --company / --offer-key to work ONLY on those
+    instead of exploring the web for new offers."""
+    from .models import FocusTargets
     from .pipeline.runner import Pipeline
+
+    stages = set(skip) | ({"investigation", "applications"} if only_offers else set())
+    targets = FocusTargets(offer_urls=offer_url, companies=company, offer_keys=offer_key,
+                           offer_texts=[f.read_text(encoding="utf-8") for f in offer_file])
 
     s = _settings(config, mock, search_depth=search_depth, supervision_depth=supervision_depth,
                   adversarial_depth=adversarial_depth, investigation_depth=investigation_depth,
@@ -98,7 +115,8 @@ def run(
     for f in (profile, conditions):
         if not f.exists():
             raise typer.BadParameter(f"{f} not found (run `jobhunter init` first)")
-    out = Pipeline(s, profile, conditions, run_id=resume).run()
+    out = Pipeline(s, profile, conditions, run_id=resume, skip=stages,
+                   targets=None if targets.empty else targets).run()
     console.print(f"\n[bold green]Report:[/] {out / 'SUMMARY.md'}")
 
 
@@ -175,6 +193,35 @@ def doctor(config: Optional[Path] = ConfigOpt, ping: bool = typer.Option(False, 
                 console.print(f"[red]{role}[/]: {ex}")
 
 
+# ----------------------------------------------------------------------------- chat
+@app.command()
+def chat(config: Optional[Path] = ConfigOpt, mock: bool = False,
+         focus: list[str] = typer.Option([], "--focus", help="company or offer to focus on (repeatable)")):
+    """Talk with the ASSISTANT agent about everything already found (offers, companies, applications)."""
+    from .agents import AgentContext, Assistant
+    from .utils import Tracer
+
+    s = _settings(config, mock)
+    kb, retriever, llm = _kb_bundle(s)
+    bot = Assistant(AgentContext(s, llm, kb, retriever, Tracer(None)))
+    convo = None
+    console.print("[bold]Assistant[/] — ask about your offers, companies, applications. Empty line to quit.")
+    while True:
+        try:
+            msg = console.input("[bold cyan]you>[/] ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not msg:
+            break
+        r = bot.chat(msg, convo, focus)
+        convo = r["conversation"]
+        console.print(r["answer"])
+        for src in r["sources"][:6]:
+            console.print(f"  [dim]- {src}[/]")
+        if r["suggestions"]:
+            console.print("[dim]Try: " + " | ".join(r["suggestions"]) + "[/]")
+
+
 # ----------------------------------------------------------------------------- gui
 @app.command()
 def gui(
@@ -241,6 +288,26 @@ def kb_companies(config: Optional[Path] = ConfigOpt):
         t.add_row(r["name"], r["status"], (d.get("sector") or "")[:30],
                   d.get("work_pressure", {}).get("level", ""), d.get("pfe_to_hire", {}).get("level", ""),
                   d.get("scam_risk", {}).get("level", ""), d.get("ethics", {}).get("status", ""), str(n))
+    console.print(t)
+
+
+@kb_app.command("offers")
+def kb_offers(config: Optional[Path] = ConfigOpt, limit: int = 40, search: str = ""):
+    """List offers stored in the knowledge base (their keys can be used with `run --offer-key`)."""
+    from .rag.store import KnowledgeBase
+
+    s = load_settings(config)
+    kb = KnowledgeBase(s.data_dir / "jobhunter.db")
+    t = Table("key", "company", "title", "location", "match")
+    for r in kb.query("SELECT key, data, assessment FROM offers ORDER BY last_seen DESC"):
+        d = json.loads(r["data"])
+        if search and search.lower() not in (d.get("title", "") + d.get("company", "")).lower():
+            continue
+        a = json.loads(r["assessment"] or "{}")
+        t.add_row(r["key"], d.get("company", ""), d.get("title", ""), d.get("location", ""),
+                  str(a.get("match_score", "")))
+        if t.row_count >= limit:
+            break
     console.print(t)
 
 

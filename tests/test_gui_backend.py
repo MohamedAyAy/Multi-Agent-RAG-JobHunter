@@ -19,8 +19,15 @@ def test_monitor_follows_a_full_run(settings, profile, conditions):
         assert snap["counters"]["web_searches"] > 0 and snap["counters"]["applications_done"] >= 1
         assert any("offers discovered" in t for _, _, t in mon.logs_since(0))
         assert (out / "results.json").exists()
-        rows = mon.quota_rows(settings)
-        assert rows and rows[0]["provider"] == "mock" and rows[0]["today"] == 0  # no kb given
+        from jobhunter.rag.store import KnowledgeBase
+
+        kb = KnowledgeBase(settings.data_dir / "jobhunter.db")
+        rows = mon.model_rows(settings, kb)
+        assert rows and rows[0]["target"] == "mock:mock-model" and rows[0]["rpd_used"] > 10
+        assert rows[0]["roles"][0] == "orchestrator" and not rows[0]["blocked"]
+        srows = mon.search_rows(settings, kb)
+        assert srows[0]["provider"] == "mock" and srows[0]["day_used"] > 0 and srows[0]["ok_rate"] == 1.0
+        assert snap["counters"]["web_searches"] == sum(v["ok"] + v["failed"] for v in mon.search_stats.values())
     finally:
         utils.TRACE_HOOKS.remove(mon.on_event)
         utils.LOG_HOOKS.remove(mon.on_log)

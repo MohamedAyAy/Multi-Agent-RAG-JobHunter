@@ -1,0 +1,127 @@
+\chapter{Web search and page reading}\label{ch:search}
+
+\section{The problem}
+
+The agents need fresh information from the web. Version 1 used DuckDuckGo through the \code{ddgs} library, which
+needs no key. Real use showed the weaknesses of a single unofficial source: on slow Wi-Fi requests time out, and the
+search engines behind it sometimes answer \emph{403 Forbidden} or an anti-bot page after a burst of queries.
+Version 2 rebuilds search as a \textbf{router} over several providers, with the guarantee that a user who only has a
+Gemini key can still search.
+
+\begin{keyidea}
+Do not fight anti-bot systems; route around them with legitimate alternatives. Bypassing CAPTCHAs or disguising a
+bot violates terms of service, is sometimes illegal, and is an endless arms race. Official APIs and polite fallbacks
+are the ethical \emph{and} the robust engineering choice.
+\end{keyidea}
+
+\section{Providers}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}>{\ttfamily}lX@{}}
+\toprule
+\textrm{\textbf{Provider}} & \textbf{How it works}\\
+\midrule
+duckduckgo & \code{ddgs} library, no key, unofficial; \code{search.ddgs_backend} chooses the engines\\
+gemini & Google Search through \emph{Gemini grounding}, with the same \code{GEMINI_API_KEYS} as the models\\
+tavily, brave, serper & commercial search APIs with free monthly allowances (need their own keys)\\
+searxng & a self-hosted meta-search engine (unlimited, needs Docker)\\
+mock & the fake web used by tests and the demo\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection*{Search through Gemini grounding}
+
+Gemini models can be given a \code{google_search} tool: the model runs Google searches itself and returns, besides
+its text, \code{groundingMetadata} listing the web pages it used (\code{groundingChunks}) and which parts of the answer
+each supports (\code{groundingSupports}). The project asks the model to list job-related results for the query and
+reads the sources from the metadata, not from the generated text, so the URLs are real. The links are redirects
+through a Google domain; one \code{HEAD} request resolves each to the real page address, which matters for caching,
+de-duplication and downloading.
+
+\begin{incode}
+\code{GeminiGroundedSearch} and \code{parse_grounding} in \file{search/providers.py}. The request is a plain HTTP
+\code{POST} to \code{models/<model>:generateContent} with \texttt{"tools": [\{"google\_search": \{\}\}]}. Default model
+\code{gemini-2.5-flash-lite} (\code{search.gemini_model}): at the time of writing, grounding is free for about 500
+requests per day on Gemini 2.5 Flash and Flash-Lite, and not free on Gemini 3 models. The daily count resets at
+midnight Pacific time. These conditions change; check AI Studio.
+\end{incode}
+
+\section{The search router}
+
+For each query the router (\code{SearchRouter.search}) does the following.
+
+\begin{enumerate}
+  \item \textbf{Cache.} If the same query was answered less than 7 days ago, return the stored results.
+  \item \textbf{Try providers in order}: the main provider, then \code{search.fallbacks} (default:
+        \code{duckduckgo} then \code{gemini}). Skip a provider that is \emph{resting} or over its daily/monthly
+        \emph{cap}.
+  \item \textbf{Retries.} A network error (timeout, reset, 5xx, 403) is retried \code{search.retries} times after a
+        short pause; the timeout per request is \code{search.timeout} (15~s, raise it on slow connections).
+  \item \textbf{Relaxed retry.} If a provider answers with nothing and the query contains operators such as
+        \code{site:} or quotes, it is retried once in a relaxed form:
+        \code{site:rekrute.com "stage PFE" IA Maroc} $\to$ \code{rekrute stage PFE IA Maroc}.
+  \item \textbf{Circuit breaker.} After \code{max_consecutive_failures} (3) failures in a row, a provider
+        \emph{rests} for \code{cooldown_seconds} (300~s) and the next provider is used directly. A quota error
+        (HTTP 429) makes it rest until the time the provider indicates.
+  \item \textbf{Log.} Every call is written to \code{search_usage} (provider, success, number of results, error) and
+        emitted as an event for the dashboard.
+\end{enumerate}
+
+\begin{center}
+\begin{tikzpicture}[node distance=8mm and 34mm, every node/.style={font=\small\sffamily},
+  s/.style={draw=brand,fill=brandlight,circle,minimum size=17mm,thick,align=center},
+  ar/.style={-{Stealth},thick}]
+\node[s] (c) {closed\\(normal)};
+\node[s,right=of c] (o) {open\\(resting)};
+\draw[ar] (c) to[bend left=20] node[above,font=\scriptsize,align=center]{$k$ failures in a row\\or HTTP 429} (o);
+\draw[ar] (o) to[bend left=20] node[below,font=\scriptsize]{cool-down elapsed: try again} (c);
+\draw[ar] (c) to[loop left] node[left,font=\scriptsize,align=center]{success:\\reset counter} (c);
+\end{tikzpicture}
+\end{center}
+
+\begin{sebox}[The circuit-breaker pattern]
+A \emph{circuit breaker} (Nygard, \emph{Release It!}) wraps calls to a remote service. While the service works the
+circuit is \emph{closed}. After repeated failures it \emph{opens}: calls fail immediately (here: go to the next
+provider) instead of waiting for timeouts. After a delay the circuit lets calls through again. Without it, a dead
+provider would cost $15\,\text{s}\times(1+\text{retries})$ on every query of a run.
+\end{sebox}
+
+\begin{mathbox}[Expected time per query with and without a breaker]
+Let a provider be down, with timeout $\tau$ and $r$ retries. Without a breaker, each of $n$ queries waits
+$(1+r)\tau$ before falling back: $n(1+r)\tau$ in total; with $n=30$, $r=1$, $\tau=15$~s, that is 15 minutes lost. With
+a breaker that opens after $k$ failures and a cool-down longer than the run, the loss is at most $k(1+r)\tau$, here
+90~s, independent of $n$.
+\end{mathbox}
+
+\section{Reading pages politely}
+
+After search, the top pages are downloaded by \code{Fetcher} (\file{search/fetch.py}):
+
+\begin{enumerate}
+  \item \textbf{robots.txt} is checked (sites declare what bots may read);
+  \item a \textbf{per-domain delay} spaces requests to the same site;
+  \item an honest \textbf{User-Agent} identifies the tool;
+  \item \textbf{main-content extraction} with \code{trafilatura} removes menus, footers and ads;
+  \item optionally, \textbf{Playwright} renders JavaScript-only pages in a headless browser;
+  \item pages that block (403, CAPTCHA markers, ``are you a robot'') are \emph{not} attacked: the search snippet is
+        used instead and the block is logged.
+\end{enumerate}
+
+\begin{reuse}
+Any tool that depends on external services should treat each as a pluggable provider behind one interface, with a
+cache, a fallback chain, retries with a timeout, a circuit breaker and a usage log. The pattern is identical for
+payment gateways, geocoding, translation or LLM APIs (next chapter).
+\end{reuse}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Write three queries and their relaxed forms by hand, then check them with
+        \code{relax_query} (tests in \file{tests/test_search_quota.py}).
+  \item[$\star\star$] Add a ``half-open'' state to the breaker: after the cool-down, let exactly one call through and
+        re-open immediately if it fails.
+  \item[$\star\star$] Add a new provider (for example Exa or Jina) by implementing \code{SearchProvider.search} and
+        registering it in \code{make_provider}.
+\end{enumerate}
+\end{exercises}

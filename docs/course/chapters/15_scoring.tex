@@ -1,0 +1,91 @@
+\chapter{Scores, probabilities and evaluation}\label{ch:scoring}
+
+\section{What the report shows}
+
+For each application the report gives: the recruiter-panel score (average of the personas, 0--100), the match score
+of the offer with the profile (0--100), and three probabilities: of an interview, of acceptance, and of being hired
+after the internship. The probabilities appear twice: the orchestrator's estimate and a \textbf{transparent heuristic
+baseline}.
+
+\section{Why two estimates}
+
+Language models are poorly calibrated when asked for probabilities (Chapter~\ref{ch:learning}): a ``45~\%'' from a
+model has no frequency interpretation. Rather than hide this, the project shows next to it a simple formula whose
+behaviour anyone can inspect. Neither is ``true''; seeing both invites the user to think.
+
+\begin{mathbox}[The heuristic baseline (pipeline/scoring.py)]
+Let $q=\text{panel}/100$ and $m=\text{match}/100$, both clipped to $[0,1]$.
+\[
+\begin{aligned}
+  p_{\text{interview}} &= 0.03 + 0.6\,q^2\,(0.4+0.6\,m),\\
+  p_{\text{accept}} &= p_{\text{interview}}\,(0.35+0.3\,m)\quad(\times0.3 \text{ if the scam risk is high}),\\
+  p_{\text{hire}\mid\text{accepted}} &= h(\text{PFE-to-hire level}),\\
+  h&=\{\text{high}:0.7,\ \text{medium}:0.45,\ \text{low}:0.2,\ \text{unknown}:0.35\}.
+\end{aligned}
+\]
+\begin{itemize}
+  \item The square $q^2$ encodes that interviews go mostly to strong applications: going from 60 to 80 increases
+        $q^2$ from 0.36 to 0.64.
+  \item The factor $(0.4+0.6m)$ scales by fit: a perfect application to an offer that does not match you still has
+        low chances.
+  \item $0.03$ is a floor: even weak applications sometimes get an interview.
+  \item Acceptance is a fraction of interviews, increasing with fit from 35~\% to 65~\%.
+\end{itemize}
+Example: panel 85, match 50 gives $q^2=0.7225$, $p_{\text{interview}}=0.03+0.6\cdot0.7225\cdot0.7\approx0.33$ and
+$p_{\text{accept}}\approx0.33\cdot0.5\approx0.17$.
+\end{mathbox}
+
+\section{Towards calibrated probabilities}
+
+The honest way to improve these numbers is to \textbf{collect outcomes}. Record, for each application sent, whether
+you got an interview. With $n$ outcomes $o_i\in\{0,1\}$ and features $x_i=(q_i,m_i)$, fit a \textbf{logistic
+regression}
+\[
+  P(o=1\mid x)=\sigma(\beta_0+\beta_1 q+\beta_2 m),\qquad \sigma(z)=\frac{1}{1+e^{-z}},
+\]
+by minimising the cross-entropy (maximum likelihood, Chapter~\ref{ch:learning}). Then measure calibration with the
+Brier score on held-out outcomes and with a \emph{reliability diagram}: group predictions into bins (0--10~\%,
+10--20~\%, \dots) and plot the observed frequency in each bin against the mean prediction; a calibrated model lies on
+the diagonal. With few data points (a student sends 20--50 applications), keep the model tiny: two or three
+parameters.
+
+\section{Evaluating the whole system}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright}p{4.2cm}X@{}}
+\toprule
+\textbf{Component} & \textbf{Metric} & \textbf{How to build the test set}\\
+\midrule
+Discovery & precision / recall of relevant offers & label 50 search results by hand\\
+Fact extraction & share of facts supported by their source & sample 100 facts, open the URLs\\
+Dossier & field accuracy, honesty of ``unknown'' & compare with what you know of 10 companies\\
+Adapter & unsupported-claim rate; preference vs your own CV & blind comparison by classmates\\
+Evaluator & agreement with real recruiters & 2--3 professionals score the same CVs\\
+Assistant & answer correctness and citation accuracy & 30 questions with known answers\\
+Probabilities & Brier score, reliability diagram & your real outcomes\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{mathbox}[Agreement between judges]
+To compare the evaluator with human recruiters, do not only compare averages. For scores, use a rank correlation
+(Spearman's $\rho$: the Pearson correlation of the ranks). For decisions (invite / maybe / reject), use Cohen's
+$\kappa=(p_o-p_e)/(1-p_e)$, where $p_o$ is the observed agreement and $p_e$ the agreement expected by chance from each
+judge's marginal frequencies. $\kappa=0$ means chance-level agreement, $\kappa=1$ perfect agreement.
+\end{mathbox}
+
+\begin{reuse}
+When a model outputs numbers people will act on, show a simple, explainable baseline next to them, label both as
+estimates, and plan from day one to log outcomes so you can calibrate later.
+\end{reuse}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Plot $p_{\text{interview}}$ as a function of the panel score for $m\in\{0.3,0.6,0.9\}$.
+  \item[$\star\star$] Implement \code{jobhunter outcome <offer_key> interview|rejected} and a calibration report
+        (Brier score and reliability table).
+  \item[$\star\star$] Show that the gradient of the logistic-regression cross-entropy with respect to $\beta$ is
+        $\sum_i(\sigma(\beta^\top x_i)-o_i)\,x_i$.
+\end{enumerate}
+\end{exercises}

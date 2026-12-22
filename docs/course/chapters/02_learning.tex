@@ -1,0 +1,126 @@
+\chapter{What ``learning'' means: a mathematician's introduction}\label{ch:learning}
+
+This chapter is for readers who have never studied machine learning. AI/ML students can skim it, but the last two
+sections (maximum likelihood and calibration) are used later.
+
+\section{Learning as function approximation}
+
+Suppose we want a function $f$ that maps an input $x$ (an e-mail, an image, a sentence) to an output $y$ (spam or
+not, the object in the image, the next word). Nobody can write $f$ by hand, but we have \emph{examples}
+$\mathcal{D}=\{(x_1,y_1),\dots,(x_n,y_n)\}$. Machine learning is the following recipe.
+
+\begin{enumerate}
+  \item Choose a \textbf{family} of functions $f_{\vect{\theta}}$ indexed by parameters $\vect{\theta}\in\R^p$
+        (the \emph{model}).
+  \item Choose a \textbf{loss} $\ell(\hat y, y)\ge 0$ that measures how bad a prediction $\hat y$ is when the truth
+        is $y$.
+  \item Find parameters that make the average loss on the examples small:
+  \[
+    \hat{\vect{\theta}} = \argmin_{\vect{\theta}}\; L(\vect{\theta}),\qquad
+    L(\vect{\theta})=\frac1n\sum_{i=1}^{n}\ell\big(f_{\vect{\theta}}(x_i),\,y_i\big).
+  \]
+\end{enumerate}
+
+$L$ is called the \emph{empirical risk}. What we really want is a small \emph{expected} loss on new data drawn from
+the same distribution, $\E_{(x,y)}[\ell(f_{\vect\theta}(x),y)]$; the gap between the two is the problem of
+\textbf{generalisation}. In practice we keep some examples aside (a \emph{validation} and a \emph{test} set) and
+measure the loss on them.
+
+\begin{example}[Linear regression]
+With $x\in\R^d$, $f_{\vect\theta}(x)=\vect{w}^\top x+b$ and the squared loss $\ell(\hat y,y)=(\hat y-y)^2$,
+minimising $L$ is the least-squares problem you know from statistics. Here a closed-form solution exists. For
+almost every other model, it does not.
+\end{example}
+
+\section{Gradient descent}
+
+When there is no closed form, we minimise $L$ numerically. The gradient $\nabla L(\vect\theta)$ points in the
+direction of steepest increase, so we take small steps in the opposite direction:
+\[
+  \vect\theta_{t+1} = \vect\theta_t - \eta\,\nabla L(\vect\theta_t),
+\]
+where $\eta>0$ is the \emph{learning rate}. With millions of examples, computing the full gradient is too expensive,
+so we estimate it on a small random \emph{mini-batch} $B$ of examples:
+$\nabla L \approx \frac{1}{|B|}\sum_{i\in B}\nabla\ell(f_{\vect\theta}(x_i),y_i)$. This is
+\textbf{stochastic gradient descent} (SGD); the estimate is unbiased, and the noise even helps escape poor regions.
+Modern variants (Adam) adapt the step size per parameter.
+
+\begin{mathbox}[Why the negative gradient decreases the loss]
+By Taylor's theorem, for a small step $\vect\delta$, $L(\vect\theta+\vect\delta)\approx L(\vect\theta)+\nabla
+L(\vect\theta)^\top\vect\delta$. With $\vect\delta=-\eta\nabla L$ the change is $-\eta\lVert\nabla L\rVert^2\le 0$.
+The approximation is only valid for small $\eta$, which is why too large a learning rate makes training diverge.
+\end{mathbox}
+
+\section{Neural networks}
+
+A \textbf{neural network} is a family $f_{\vect\theta}$ built by composing simple layers. A \emph{fully connected}
+layer maps $\vect h\in\R^{d}$ to $\sigma(\vect W\vect h+\vect b)\in\R^{d'}$, where $\vect W\in\R^{d'\times d}$ and
+$\vect b\in\R^{d'}$ are parameters and $\sigma$ is a fixed non-linear function applied coordinate-wise (for example
+$\mathrm{ReLU}(z)=\max(0,z)$). Stacking layers,
+\[
+  f_{\vect\theta}(x)=\vect W_L\,\sigma\big(\vect W_{L-1}\cdots\sigma(\vect W_1 x+\vect b_1)\cdots\big)+\vect b_L ,
+\]
+gives a very flexible family: with enough units, such networks can approximate any continuous function on a compact
+set (the \emph{universal approximation theorem}). Without the non-linearity $\sigma$, the composition would collapse
+into a single linear map.
+
+The gradient of the loss with respect to millions of parameters is computed efficiently by the chain rule applied
+from the output back to the input: \textbf{back-propagation}. Its cost is of the same order as one evaluation of the
+network. Libraries such as PyTorch do this automatically (\emph{automatic differentiation}).
+
+\section{Classification, softmax and cross-entropy}
+
+For a choice among $K$ classes (spam/not spam; or, for language models, one word among $K\approx 10^5$), the network
+outputs $K$ real numbers $\vect z=(z_1,\dots,z_K)$ called \emph{logits}, turned into probabilities by the
+\textbf{softmax}:
+\[
+  p_k=\softmax(\vect z)_k=\frac{e^{z_k}}{\sum_{j=1}^K e^{z_j}} .
+\]
+The $p_k$ are positive and sum to 1. The loss is the \textbf{cross-entropy} $\ell=-\log p_{y}$: the negative log of
+the probability given to the correct class. It is 0 when the model is certain and right, and grows without bound
+when the model is certain and wrong.
+
+\begin{mathbox}[Cross-entropy is maximum likelihood]
+If the model assigns probability $p_{\vect\theta}(y\mid x)$ to each label, the likelihood of the data set is
+$\prod_i p_{\vect\theta}(y_i\mid x_i)$. Maximising it is equivalent to minimising
+$-\frac1n\sum_i\log p_{\vect\theta}(y_i\mid x_i)$, which is exactly the average cross-entropy. So ``training with
+cross-entropy'' means ``choosing the parameters under which the observed data is most probable''.
+
+A useful derivative: $\partial\ell/\partial z_k=p_k-\mathbb{1}[k=y]$. The gradient pushes the probability of the
+correct class up and all others down, in proportion to how wrong they are.
+\end{mathbox}
+
+\section{Overfitting and regularisation}
+
+A model with many parameters can memorise the training examples and fail on new ones (\emph{overfitting}). The
+classical remedies are more data, simpler models, penalties on large weights (regularisation), and early stopping
+when the validation loss stops improving. We will meet the same ideas at the level of systems: for example, judging
+the quality of generated CVs only with the same model that wrote them is a form of ``evaluating on the training
+set'' (Chapter~\ref{ch:agents}).
+
+\section{Probabilities that mean something: calibration}
+
+A classifier is \textbf{calibrated} if, among all cases where it says ``70~\%'', the event happens about 70~\% of
+the time. Calibration is distinct from accuracy: a model can be accurate but over-confident. A standard measure is
+the \textbf{Brier score}: for predictions $p_i\in[0,1]$ of binary outcomes $o_i\in\{0,1\}$,
+\[
+  \mathrm{BS}=\frac1n\sum_{i=1}^n (p_i-o_i)^2 ,
+\]
+lower is better; always answering 0.5 gives 0.25. Language models asked to ``estimate the probability of an
+interview'' are \emph{not} calibrated by construction. Chapter~\ref{ch:scoring} shows how the project deals with
+this honestly.
+
+\begin{reuse}
+The triplet \emph{model family -- loss -- optimiser} describes almost every learning system. When you meet a new
+method, ask: what is the family, what is minimised, how? And always keep a held-out set.
+\end{reuse}
+
+\begin{exercises}
+\begin{enumerate}
+  \item[$\star$] Show that the softmax is unchanged if a constant is added to every logit. Why do implementations
+        subtract $\max_k z_k$ before exponentiating?
+  \item[$\star$] Prove $\partial(-\log p_y)/\partial z_k = p_k-\mathbb 1[k=y]$.
+  \item[$\star\star$] Show that the expected Brier score $\E[(p-O)^2]$ for $O\sim\mathrm{Bernoulli}(q)$ is
+        minimised at $p=q$ (the Brier score is a \emph{proper} scoring rule).
+\end{enumerate}
+\end{exercises}

@@ -108,6 +108,18 @@ CREATE TABLE IF NOT EXISTS usage (
     id INTEGER PRIMARY KEY, run_id TEXT, role TEXT, target TEXT, prompt_tokens INTEGER,
     completion_tokens INTEGER, seconds REAL, cached INTEGER, created_at REAL
 );
+CREATE INDEX IF NOT EXISTS idx_usage_target ON usage(target, created_at);
+CREATE TABLE IF NOT EXISTS search_usage (
+    id INTEGER PRIMARY KEY, provider TEXT, ok INTEGER, n_results INTEGER, seconds REAL, error TEXT, created_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_search_usage ON search_usage(provider, created_at);
+CREATE TABLE IF NOT EXISTS quota_learned (
+    target TEXT, period TEXT, kind TEXT, quota_limit INTEGER, exhausted_until REAL, source TEXT, updated_at REAL,
+    PRIMARY KEY (target, period, kind)
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY, conversation TEXT, role TEXT, content TEXT, sources TEXT, created_at REAL
+);
 """
 
 
@@ -278,6 +290,18 @@ class KnowledgeBase:
     def past_queries(self, phase_prefix: str, limit: int = 30) -> list[sqlite3.Row]:
         return self.query("SELECT query, n_results, n_useful FROM query_log WHERE phase LIKE ? "
                           "ORDER BY id DESC LIMIT ?", (phase_prefix + "%", limit))
+
+    def log_search(self, provider: str, ok: bool, n: int, secs: float, error: str = "") -> None:
+        self.execute("INSERT INTO search_usage(provider, ok, n_results, seconds, error, created_at) "
+                     "VALUES (?,?,?,?,?,?)", (provider, int(ok), n, secs, error, time.time()))
+
+    def search_calls(self, provider: str, period: str = "day", since: float | None = None) -> int:
+        if since is None:
+            from ..quota import period_start
+
+            since = period_start(period, "UTC")
+        return self.query("SELECT COUNT(*) AS n FROM search_usage WHERE provider=? AND created_at>=?",
+                          (provider, since))[0]["n"]
 
     def log_usage(self, run_id: str, role: str, target: str, pt: int, ct: int, secs: float,
                   cached: bool) -> None:

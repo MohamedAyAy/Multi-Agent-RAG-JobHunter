@@ -19,6 +19,8 @@ import psutil
 from .. import utils
 
 ROLES = ["orchestrator", "searcher", "analyser", "adapter", "evaluator"]
+STAGE_OF_PHASE = {"profile": "discovery", "discovery": "discovery", "screening": "discovery",
+                  "investigation": "investigation", "application": "applications"}
 PHASES = [("profile", "Profile"), ("discovery", "Discovery"), ("screening", "Screening"),
           ("investigation", "Investigation"), ("application", "Applications"), ("report", "Report")]
 AGENT_META = {  # icon (Material) + one line on what the agent does
@@ -95,6 +97,10 @@ class Monitor:
             self.log_seq = 0
             self.companies: list[dict] = []
             self.applications: list[dict] = []
+            self.search_stats: dict[str, dict] = {}     # provider -> ok / failed / empty / last_error
+            self.search_resting: dict[str, tuple[float, str]] = {}
+            self.model_events: dict[str, str] = {}      # target -> last quota message
+            self.skipped: set[str] = set()
 
     @property
     def busy(self) -> bool:
@@ -205,7 +211,8 @@ class Monitor:
                 name = d.get("name")
                 for p, _ in PHASES:
                     if self.phase_state[p] == "running":
-                        self.phase_state[p] = "done"
+                        self.phase_state[p] = "skipped" if STAGE_OF_PHASE.get(p) in self.skipped and \
+                            p in ("discovery", "investigation", "application") else "done"
                 if name in self.phase_state:
                     self.phase_state[name] = "running"
                 self.run["phase"] = name
@@ -215,6 +222,27 @@ class Monitor:
                 c["passing"] = d.get("passing", 0)
             elif ev == "web_search":
                 c["web_searches"] += 1
+            elif ev == "search_call":
+                st = self.search_stats.setdefault(d.get("provider", "?"), {"ok": 0, "failed": 0, "empty": 0,
+                                                                          "last_error": "", "seconds": 0.0})
+                if d.get("ok"):
+                    st["ok"] += 1
+                    if not d.get("results"):
+                        st["empty"] += 1
+                else:
+                    st["failed"] += 1
+                    st["last_error"] = d.get("error", "")
+                st["seconds"] += float(d.get("seconds") or 0)
+            elif ev == "search_resting":
+                self.search_resting[d.get("provider", "?")] = (float(d.get("until") or 0), d.get("reason", ""))
+            elif ev == "quota_learned":
+                self.model_events[d.get("target", "?")] = (
+                    f"429 at {time.strftime('%H:%M', time.localtime(now))}: {d.get('quota_id', 'quota')} "
+                    f"limit {d.get('limit', '?')}")
+            elif ev == "model_skipped":
+                self.model_events[d.get("target", "?")] = f"skipped: {d.get('reason')}"
+            elif ev == "phase_skipped":
+                self.skipped.add(d.get("name", ""))
             elif ev == "pages_fetched":
                 c["pages_ok"] += d.get("ok", 0)
                 c["pages_failed"] += d.get("failed", 0)
@@ -281,52 +309,47 @@ class Monitor:
                                 "threads": threads, "net_down_kbs": round(down / 1024, 1),
                                 "net_up_kbs": round(up / 1024, 1)})
 
-    # ------------------------------------------------------------------ quota view
-    def quota_rows(self, settings, kb=None) -> list[dict]:
-        """One row per configured provider that has keys: client-side limits, usage today and
-        what the provider itself reports in its rate-limit headers (when it does)."""
-        now = time.time()
-        midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
-        today: dict[str, dict] = {}
-        if kb is not None:
-            try:
-                for r in kb.query("SELECT target, COUNT(*) AS n, SUM(prompt_tokens) AS pt, "
-                                  "SUM(completion_tokens) AS ct FROM usage WHERE cached=0 AND created_at>=? "
-                                  "GROUP BY target", (midnight,)):
-                    prov = (r["target"] or "").split(":")[0]
-                    t = today.setdefault(prov, {"n": 0, "tokens": 0})
-                    t["n"] += r["n"]
-                    t["tokens"] += (r["pt"] or 0) + (r["ct"] or 0)
-            except Exception:
-                pass
+    # ------------------------------------------------------------------ quota views
+    def model_rows(self, settings, kb=None) -> list[dict]:
+        """One entry per model used in the agents' chains (with a key): limits, usage, status, reset."""
+        from ..quota import QuotaBook
+
+        book = QuotaBook(settings, kb)
+        seen, rows = set(), []
+        for chain in settings.llm.roles.values():
+            for target in chain:
+                prov = target.split(":")[0]
+                cfg = settings.llm.providers.get(prov)
+                if target in seen or prov == "ollama" or cfg is None or not cfg.resolved_keys():
+                    continue
+                seen.add(target)
+                v = book.model_view(target)
+                v["roles"] = [r for r, ch in settings.llm.roles.items() if target in ch]
+                with self.lock:
+                    v["event"] = self.model_events.get(target, "")
+                    hdr = {}
+                    for k in self.keys.values():
+                        if k.provider == prov and (k.model == v["model"] or not k.model) and k.limits:
+                            hdr = k.limits
+                    v["headers"] = hdr
+                    calls = self.provider_calls.get(prov, deque())
+                    v["provider_last_min"] = sum(1 for t in calls if time.time() - t <= 60)
+                rows.append(v)
+        return rows
+
+    def search_rows(self, settings, kb=None) -> list[dict]:
+        from ..quota import search_view
+
         rows = []
-        with self.lock:
-            for name, cfg in settings.llm.providers.items():
-                keys = cfg.resolved_keys()
-                if not keys:
-                    continue
-                used_roles = [r for r, chain in settings.llm.roles.items() if any(t.startswith(name + ":")
-                                                                                 for t in chain)]
-                if name == "ollama" or (name == "mock" and not used_roles):  # local: no quota
-                    continue
-                calls = self.provider_calls.get(name, deque())
-                last_min = sum(1 for t in calls if now - t <= 60)
-                kstats = [v for v in self.keys.values() if v.provider == name]
-                cooling = sum(1 for v in kstats if v.state == "cooldown" and v.cooldown_until > now)
-                dead = sum(1 for v in kstats if v.state == "dead")
-                reported = {}
-                for v in sorted(kstats, key=lambda v: v.limits_at):
-                    if v.limits:
-                        reported = v.limits
-                t = today.get(name, {"n": 0, "tokens": 0})
-                rpd = cfg.rpd * len(keys) if cfg.rpd else 0
-                rows.append({
-                    "provider": name, "keys": len(keys), "cooling": cooling, "dead": dead,
-                    "roles": ", ".join(used_roles), "rpm_limit": cfg.rpm * len(keys) if cfg.rpm else 0,
-                    "last_min": last_min, "today": t["n"], "tokens_today": t["tokens"], "rpd": rpd,
-                    "left_today": max(0, rpd - t["n"]) if rpd else None,
-                    "reported": {k: reported[k] for k in sorted(reported)},
-                })
+        for name in settings.search.chain:
+            v = search_view(settings.search, kb, name)
+            with self.lock:
+                v["session"] = dict(self.search_stats.get(name, {}))
+                until, why = self.search_resting.get(name, (0.0, ""))
+            v["resting_until"] = until if until > time.time() else 0
+            v["resting_reason"] = why
+            v["needs_key"] = name in ("tavily", "brave", "serper", "gemini")
+            rows.append(v)
         return rows
 
     # ------------------------------------------------------------------ snapshot
@@ -359,6 +382,7 @@ class Monitor:
             return False
         self.reset()
         utils.CANCEL.clear()
+        utils.SKIP_PHASES.clear()
         with self.lock:
             self.run.update(status="running", started=time.time(), mode=mode)
 
@@ -386,6 +410,14 @@ class Monitor:
 
     def stop(self) -> None:
         utils.CANCEL.set()
+
+    def skip_current(self) -> str | None:
+        """Cut the current phase short (between two steps) and continue with what was found."""
+        stage = STAGE_OF_PHASE.get(self.run.get("phase") or "")
+        if stage and self.busy:
+            utils.SKIP_PHASES.add(stage)
+            return stage
+        return None
 
 
 MONITOR: Monitor | None = None

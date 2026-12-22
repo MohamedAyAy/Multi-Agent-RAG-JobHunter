@@ -303,3 +303,37 @@ class FinalVerdict(BaseModel):
 class KBAnswer(BaseModel):
     answer: str
     sources: list[str] = Field(default_factory=list)
+
+
+# ----------------------------------------------------------------------------- focus mode
+class FocusTargets(BaseModel):
+    """'Exploit' instead of 'explore': work only on offers / companies the user already chose."""
+
+    offer_urls: list[str] = Field(default_factory=list, description="links to job offers")
+    offer_texts: list[str] = Field(default_factory=list, description="offers pasted as plain text")
+    companies: list[str] = Field(default_factory=list, description="company names to investigate")
+    offer_keys: list[str] = Field(default_factory=list, description="offers already in the knowledge base")
+    find_company_offers: bool = Field(default=True, description="search open offers at the listed companies")
+
+    @property
+    def empty(self) -> bool:
+        return not (self.offer_urls or self.offer_texts or self.companies or self.offer_keys)
+
+
+# ----------------------------------------------------------------------------- assistant (chat)
+class ToolCall(BaseModel):
+    tool: Literal["search_knowledge", "company_dossier", "list_offers", "applications", "my_profile",
+                  "runs_overview"]
+    argument: str = Field(default="", description="query, company name or filter text")
+
+
+class AssistantPlan(BaseModel):
+    tool_calls: list[ToolCall] = Field(default_factory=list, description="0 to 4 lookups to run before answering")
+    reasoning: str = ""
+
+
+class AssistantAnswer(BaseModel):
+    answer: str = Field(description="Markdown answer for the candidate")
+    sources: list[str] = Field(default_factory=list, description="URLs or record names used")
+    suggestions: list[str] = Field(default_factory=list, description="2-3 short follow-up questions")
+

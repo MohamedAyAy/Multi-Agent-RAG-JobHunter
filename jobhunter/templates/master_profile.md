@@ -1,4 +1,4 @@
-# Yassine El Amrani
+# Ahmad Ahmad
 
 <!--
   MASTER PROFILE (example - replace everything with your own information).
@@ -8,9 +8,9 @@
   Never write anything false: the adapter is told to use only this file.
 -->
 
-Final-year engineering student in Artificial Intelligence and Data Science (ENSIAS-like school), Rabat, Morocco.
-Email: yassine.example@mail.example · Phone: +212 6 00 00 00 00 · GitHub: github.com/yassine-example
-LinkedIn: linkedin.com/in/yassine-example
+Final-year engineering student in Artificial Intelligence and Data Science (public engineering school), Rabat, Morocco.
+Email: ahmad.example@mail.example · Phone: +212 6 00 00 00 00 · GitHub: github.com/ahmad-example
+LinkedIn: linkedin.com/in/ahmad-example
 
 ## Profiles I can work as
 - Data Scientist / NLP engineer (preferred)
@@ -24,7 +24,7 @@ State engineering school, Rabat. Courses: machine learning, deep learning, NLP, 
 databases, MLOps, statistics, optimisation. Expected graduation: September 2026. Rank: top 15%.
 
 ### Classes préparatoires MP (2020-2022)
-Mathematics and physics, CPGE Moulay Youssef, Rabat.
+Mathematics and physics, preparatory classes, Rabat.
 
 ## Skills
 - Languages: Python (advanced), SQL (advanced), Java (intermediate), C++ (basic), JavaScript (basic)
@@ -59,11 +59,11 @@ Processed a simulated load of 2,000 events/second. Stack: Kafka, Spark, Airflow,
 Java Spring Boot + React CRUD app with authentication, team of 4, Scrum methodology.
 
 ## Experience
-### Data Science intern - OCP-like industrial group (Summer 2025, 2 months)
+### Data Science intern - large industrial group (Summer 2025, 2 months)
 Built a predictive-maintenance model for conveyor motors from vibration sensor data (XGBoost, F1 0.81),
 reducing false alarms by 30% compared to the previous threshold rules. Presented results to the maintenance team.
 
-### Observation internship - regional bank IT department (Summer 2024, 1 month)
+### Observation internship - IT department of a logistics company (Summer 2024, 1 month)
 Discovered the IT organisation, documented an internal reporting process in SQL.
 
 ## Associative life

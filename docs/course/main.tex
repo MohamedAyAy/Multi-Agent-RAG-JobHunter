@@ -1,0 +1,175 @@
+\documentclass[11pt,a4paper,openany]{book}
+
+% ------------------------------------------------------------------ packages
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[english]{babel}
+\usepackage[margin=2.5cm,headheight=14pt]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,mathtools,amsthm}
+\usepackage{bm}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,array,longtable}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage[most]{tcolorbox}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+\usepackage{bookmark}
+
+% ------------------------------------------------------------------ colours
+\definecolor{brand}{HTML}{1F5FAD}
+\definecolor{brandlight}{HTML}{E8F0FB}
+\definecolor{mathgreen}{HTML}{1E7B4F}
+\definecolor{mathlight}{HTML}{E9F6EF}
+\definecolor{codegrey}{HTML}{F4F5F7}
+\definecolor{warnred}{HTML}{B3261E}
+\definecolor{warnlight}{HTML}{FCECEA}
+\definecolor{exorange}{HTML}{B35C00}
+\definecolor{exlight}{HTML}{FFF4E5}
+\definecolor{seviolet}{HTML}{5B3FA8}
+\definecolor{selight}{HTML}{F1EDFA}
+
+\hypersetup{colorlinks=true,linkcolor=brand,urlcolor=brand,citecolor=brand}
+
+% ------------------------------------------------------------------ boxes
+\newtcolorbox{keyidea}[1][Key idea]{enhanced,breakable,colback=brandlight,colframe=brand,
+  fonttitle=\bfseries,title={#1},boxrule=0.6pt,arc=2pt,left=6pt,right=6pt}
+\newtcolorbox{mathbox}[1][The mathematics]{enhanced,breakable,colback=mathlight,colframe=mathgreen,
+  fonttitle=\bfseries,title={#1},boxrule=0.6pt,arc=2pt,left=6pt,right=6pt}
+\newtcolorbox{incode}[1][In the code]{enhanced,breakable,colback=codegrey,colframe=black!55,
+  fonttitle=\bfseries,title={#1},boxrule=0.6pt,arc=2pt,left=6pt,right=6pt}
+\newtcolorbox{pitfall}[1][Pitfall]{enhanced,breakable,colback=warnlight,colframe=warnred,
+  fonttitle=\bfseries,title={#1},boxrule=0.6pt,arc=2pt,left=6pt,right=6pt}
+\newtcolorbox{sebox}[1][Software engineering]{enhanced,breakable,colback=selight,colframe=seviolet,
+  fonttitle=\bfseries,title={#1},boxrule=0.6pt,arc=2pt,left=6pt,right=6pt}
+\newtcolorbox{exercises}[1][Exercises]{enhanced,breakable,colback=exlight,colframe=exorange,
+  fonttitle=\bfseries,title={#1},boxrule=0.6pt,arc=2pt,left=6pt,right=6pt}
+\newtcolorbox{reuse}[1][Reuse it elsewhere]{enhanced,breakable,colback=white,colframe=brand,
+  fonttitle=\bfseries,title={#1},boxrule=0.6pt,arc=2pt,left=6pt,right=6pt,borderline west={3pt}{0pt}{brand}}
+
+% ------------------------------------------------------------------ theorem-like
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[chapter]
+\newtheorem{example}{Example}[chapter]
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}[chapter]
+
+% ------------------------------------------------------------------ code
+\lstdefinestyle{py}{language=Python,basicstyle=\ttfamily\small,keywordstyle=\color{brand}\bfseries,
+  commentstyle=\color{mathgreen}\itshape,stringstyle=\color{exorange},backgroundcolor=\color{codegrey},
+  frame=single,rulecolor=\color{black!20},breaklines=true,columns=fullflexible,keepspaces=true,
+  showstringspaces=false,xleftmargin=4pt,xrightmargin=4pt,aboveskip=8pt,belowskip=8pt,
+  literate={→}{{$\rightarrow$}}1 {é}{{\'e}}1 {è}{{\`e}}1 {à}{{\`a}}1 {…}{{\ldots}}1 {—}{{---}}1 {≥}{{$\geq$}}1 {≤}{{$\leq$}}1}
+\lstdefinestyle{plain}{basicstyle=\ttfamily\small,backgroundcolor=\color{codegrey},frame=single,
+  rulecolor=\color{black!20},breaklines=true,columns=fullflexible,keepspaces=true,
+  literate={→}{{$\rightarrow$}}1 {é}{{\'e}}1 {è}{{\`e}}1 {à}{{\`a}}1 {…}{{\ldots}}1 {—}{{---}}1}
+\lstset{style=py}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\file}[1]{\textcolor{black!70}{\texttt{\detokenize{#1}}}}
+
+% ------------------------------------------------------------------ maths shortcuts
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\vect}[1]{\bm{#1}}
+\DeclareMathOperator*{\argmax}{arg\,max}
+\DeclareMathOperator*{\argmin}{arg\,min}
+\DeclareMathOperator{\softmax}{softmax}
+
+% ------------------------------------------------------------------ layout
+\setlength{\parskip}{4pt}
+\setlength{\emergencystretch}{3em}
+\setlength{\parindent}{0pt}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[LE,RO]{\thepage}
+\fancyhead[RE]{\small\leftmark}
+\fancyhead[LO]{\small\rightmark}
+\renewcommand{\headrulewidth}{0.3pt}
+\titleformat{\chapter}[display]{\normalfont\bfseries\color{brand}}{\large Chapter \thechapter}{4pt}{\Huge}
+\titlespacing*{\chapter}{0pt}{-10pt}{20pt}
+\setlist{itemsep=2pt,topsep=3pt}
+
+\begin{document}
+
+% ------------------------------------------------------------------ title page
+\begin{titlepage}
+\centering
+\vspace*{2cm}
+{\color{brand}\rule{\linewidth}{1.2pt}}\\[0.6cm]
+{\Huge\bfseries Multi-Agent RAG Systems\\[0.3cm] from First Principles}\\[0.5cm]
+{\Large A course built around the \emph{MultiRAG Job Hunter} project (version 2.0)}\\[0.4cm]
+{\color{brand}\rule{\linewidth}{1.2pt}}\\[1.5cm]
+
+\begin{minipage}{0.82\linewidth}
+\large
+For students of AI and machine learning, \emph{and} for readers with a solid mathematics background who have never
+studied AI. Every technique used in the project is explained from its foundations (linear algebra, probability,
+information retrieval, software engineering), so that you can reuse it in your own systems.
+\end{minipage}
+
+\vfill
+\begin{tikzpicture}[node distance=7mm and 9mm, every node/.style={font=\small\sffamily}]
+\tikzset{ag/.style={draw=brand,fill=brandlight,rounded corners=3pt,minimum width=24mm,minimum height=8mm,thick}}
+\node[ag] (o) {Orchestrator};
+\node[ag,right=of o] (s) {Searcher};
+\node[ag,right=of s] (a) {Analyser};
+\node[ag,below=of o] (ad) {Adapter};
+\node[ag,right=of ad] (e) {Evaluator};
+\node[ag,right=of e] (as) {Assistant};
+\node[draw=mathgreen,fill=mathlight,rounded corners=3pt,thick,minimum width=86mm,minimum height=8mm,below=6mm of e] (kb) {Knowledge base: vectors $+$ BM25 $+$ facts $+$ graph $+$ memory};
+\draw[-{Stealth},thick,brand] (o) -- (s);
+\draw[-{Stealth},thick,brand] (s) -- (a);
+\draw[-{Stealth},thick,brand] (a.north) to[bend right=25] (o.north);
+\draw[{Stealth}-{Stealth},thick,brand] (ad) -- (e);
+\draw[-{Stealth},thick,mathgreen] (as) -- (as|-kb.north);
+\end{tikzpicture}
+\vfill
+
+{\large Version of 20 December 2026}
+\end{titlepage}
+
+\frontmatter
+\tableofcontents
+
+\include{chapters/00_preface}
+
+\mainmatter
+\part{Foundations}
+\include{chapters/01_problem}
+\include{chapters/02_learning}
+\include{chapters/03_llm}
+\include{chapters/04_embeddings}
+\include{chapters/05_retrieval}
+\include{chapters/06_rag}
+\include{chapters/07_agents}
+
+\part{The system}
+\include{chapters/08_architecture}
+\include{chapters/09_agents_detail}
+\include{chapters/10_prompts}
+\include{chapters/11_knowledge_base}
+\include{chapters/12_search}
+\include{chapters/13_quotas}
+\include{chapters/14_reliability}
+\include{chapters/15_scoring}
+
+\part{Engineering and beyond}
+\include{chapters/16_software}
+\include{chapters/17_gui}
+\include{chapters/18_hardware}
+\include{chapters/19_ethics}
+\include{chapters/20_projects}
+
+\appendix
+\include{chapters/a1_math}
+\include{chapters/a2_glossary}
+
+\end{document}

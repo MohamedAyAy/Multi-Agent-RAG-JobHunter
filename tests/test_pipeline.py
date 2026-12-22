@@ -14,11 +14,11 @@ def test_full_run_produces_reports(settings, profile, conditions):
     assert "Atlas Data Solutions" in summary
     apps = list((out / "applications").iterdir())
     assert apps and all((a / "cv.md").exists() and (a / "evaluation.md").exists() for a in apps)
-    # ethics + scam filters: no application for the conventional bank or the scam
+    # ethics + scam filters: no application for the betting company or the scam
     names = " ".join(a.name for a in apps)
     assert "nimbus" not in names and "quickcash" not in names
     kb = KnowledgeBase(settings.data_dir / "jobhunter.db")
-    assert kb.get_company("nimbus-bank")["status"] == "excluded"
+    assert kb.get_company("nimbus-bet")["status"] == "excluded"
     assert kb.get_company("quickcash-recrutement")["status"] == "excluded"
     assert kb.strategy_notes("atlas-data-solutions")  # lessons saved for the next run
 
@@ -70,3 +70,65 @@ def test_export_import_and_ask(settings, profile, conditions, tmp_path):
     ans = ask_kb(friend.kb, friend.retriever, friend.llm, "What is the PFE salary at Atlas Data Solutions?")
     assert ans.answer
     assert json.loads(friend.kb.get_company("atlas-data-solutions")["dossier"])["name"]
+
+
+def test_skip_stages_only_offers(settings, profile, conditions):
+    p = Pipeline(settings, profile, conditions, skip=["investigation", "applications"])
+    out = p.run()
+    steps = [s for s, _ in p.ckpt.steps()]
+    assert any(s.startswith("discovery:") for s in steps)
+    assert not any(s.startswith("company:") and ":s0:d" in s for s in steps)  # no web investigation
+    assert not any(s.startswith("apply:") for s in steps)
+    assert (out / "offers.csv").exists() and not list((out / "applications").iterdir())
+
+
+def test_resume_skipping_the_rest_of_discovery(settings, profile, conditions):
+    from jobhunter.llm.mock import MockLLM
+
+    p1 = Pipeline(settings, profile, conditions)
+    p1.llm._mock = MockLLM(fail_on={"discovery_queries": 1})  # crash in the middle of discovery
+    with pytest.raises(RuntimeError):
+        p1.run()
+    p2 = Pipeline(settings, profile, conditions, run_id=p1.run_id, skip=["discovery"])
+    fresh = MockLLM()
+    p2.llm._mock = fresh
+    out = p2.run()
+    assert "discovery_queries" not in fresh.calls and "review_discovery" not in fresh.calls
+    assert (out / "SUMMARY.md").exists()
+
+
+def test_focus_mode_on_my_own_offers_and_companies(settings, profile, conditions):
+    from jobhunter.models import FocusTargets
+
+    pasted = ("OFFER\nTitle: Stage PFE NLP Chatbot\nCompany: Atlas Data Solutions\nLocation: Casablanca\nType: PFE\n"
+              "Requirements: Python; NLP; Machine Learning\nStack: Python, HuggingFace\n"
+              "Email: stages@atlasdata.example\nSummary: Build a customer-service chatbot.\nEND")
+    t = FocusTargets(offer_texts=[pasted], companies=["Sahara Robotics"])
+    p = Pipeline(settings, profile, conditions, targets=t)
+    out = p.run()
+    steps = [s for s, _ in p.ckpt.steps()]
+    assert not any(s.startswith("discovery:") for s in steps)  # no open exploration
+    res = json.loads((out / "results.json").read_text())
+    titles = {a["offer"]["title"] for a in res["applications"]}
+    assert "Stage PFE NLP Chatbot" in titles
+    assert any(a["offer"]["company"] == "Sahara Robotics" for a in res["applications"])  # offer found on its page
+    assert set(res["companies"]) == {"atlas-data-solutions", "sahara-robotics"}
+    # resuming keeps the same targets without passing them again
+    assert Pipeline(settings, profile, conditions, run_id=p.run_id).targets == t
+
+
+def test_assistant_chat_uses_past_results(settings, profile, conditions):
+    from jobhunter.agents import AgentContext, Assistant
+
+    p = Pipeline(settings, profile, conditions)
+    p.run()
+    a = Assistant(AgentContext(settings, p.llm, p.kb, p.retriever, p.tracer))
+    r1 = a.chat("Tell me about Sahara Robotics: is the pressure high?")
+    assert r1["lookups"][0]["tool"] == "company_dossier" and "pressure" in r1["lookups"][0]["result"]
+    assert "Sahara" in r1["answer"] or "pressure" in r1["answer"]
+    r2 = a.chat("Which offers are the best for me?", conversation=r1["conversation"])
+    assert any(x["tool"] == "list_offers" for x in r2["lookups"])
+    assert "match=" in r2["answer"]
+    hist = a.history(r1["conversation"])
+    assert [h["role"] for h in hist] == ["user", "assistant", "user", "assistant"]
+    assert a.conversations()[0]["n"] == 4

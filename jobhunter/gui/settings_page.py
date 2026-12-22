@@ -13,8 +13,11 @@ ROLE_HELP = {
     "analyser": "reads web pages and extracts offers/facts (long inputs: cheap model with big context)",
     "adapter": "writes the CV and cover letter (best quality model you have)",
     "evaluator": "recruiter panel that criticises the application (strong model)",
+    "assistant": "chat assistant over your results (Assistant tab)",
 }
 KNOWN_MODELS = [
+    "gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite",
+    "gemini:gemini-3.6-flash", "gemini:gemini-3.8-flash", "gemini:gemini-flash-latest",
     "gemini:gemini-2.5-flash", "gemini:gemini-2.5-flash-lite", "gemini:gemini-2.5-pro",
     "groq:openai/gpt-oss-120b", "groq:openai/gpt-oss-20b", "groq:llama-3.1-8b-instant",
     "groq:llama-3.3-70b-versatile", "openrouter:deepseek/deepseek-chat-v3.1:free",
@@ -140,12 +143,38 @@ def _models_panel(ws: Workspace, on_saved) -> None:
                                                                               format="%d").props("dense").classes("w-24")
 
             ui.separator().classes("my-3")
+            ui.label("Free-tier limits per model").classes("font-semibold")
+            ui.label("Copy them from AI Studio → Usage & limits (they differ per account). The app then skips a "
+                     "model before it is refused and shows what is left on the dashboard. Left at 0, the limit is "
+                     "learned from the first 429 the provider sends.").classes("text-xs text-grey-7")
+            models = sorted({t for chain in s.llm.roles.values() for t in chain
+                             if not t.startswith(("ollama:", "mock:"))})
+            with ui.grid(columns=2).classes("gap-x-6 gap-y-0 max-md:grid-cols-1"):
+                for t in models:
+                    lim = s.llm.limits.get(t, {})
+                    with ui.row().classes("items-center gap-2 no-wrap"):
+                        ui.label(t).classes("w-64 font-mono text-xs truncate")
+                        for k, w in (("rpm", "w-16"), ("rpd", "w-20"), ("tpm", "w-24")):
+                            fields[("llm", "limits", t, k)] = ui.number(k, value=lim.get(k, 0), min=0,
+                                                                         format="%d").props("dense").classes(w)
+
+            ui.separator().classes("my-3")
             with ui.grid(columns=3).classes("w-full gap-x-6 gap-y-1 max-md:grid-cols-1"):
                 with ui.column().classes("gap-1"):
                     ui.label("Web search").classes("font-semibold")
                     fields[("search", "provider")] = ui.select(
-                        ["duckduckgo", "tavily", "brave", "serper", "searxng"], value=s.search.provider,
-                        label="provider").props("dense")
+                        ["duckduckgo", "gemini", "tavily", "brave", "serper", "searxng"], value=s.search.provider,
+                        label="main provider").props("dense")
+                    fields[("search", "fallbacks")] = ui.select(
+                        ["duckduckgo", "gemini", "tavily", "brave", "serper", "searxng"], value=list(s.search.fallbacks),
+                        multiple=True, label="fallbacks (in order)").props("dense use-chips")
+                    ui.label("gemini = Google Search through your Gemini key (free daily quota)") \
+                        .classes("text-[11px] text-grey-6")
+                    fields[("search", "timeout")] = ui.number("timeout per search (s)", value=s.search.timeout,
+                                                              min=3, max=120, format="%d").props("dense")
+                    fields[("search", "daily_caps", "gemini")] = ui.number(
+                        "gemini searches per day", value=s.search.daily_caps.get("gemini", 0), min=0,
+                        format="%d").props("dense")
                     fields[("search", "region")] = ui.input("region", value=s.search.region).props("dense")
                     fields[("search", "results_per_query")] = ui.number("results per query",
                                                                         value=s.search.results_per_query,
@@ -181,7 +210,10 @@ def _models_panel(ws: Workspace, on_saved) -> None:
         def current(path):
             obj = s
             for k in path:
-                obj = obj[k] if isinstance(obj, dict) else getattr(obj, k)
+                if isinstance(obj, dict):
+                    obj = obj.get(k, 0 if path[-1] in ("rpm", "rpd", "tpm") or path[1] == "daily_caps" else None)
+                else:
+                    obj = getattr(obj, k)
             return obj
 
         def save_form():

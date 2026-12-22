@@ -10,6 +10,7 @@ from nicegui import ui
 from ..config import TEMPLATES
 from . import charts
 from .monitor import AGENT_META, PHASES, ROLES, get_monitor
+from .quota_panel import build_quota_panel
 from .workspace import Workspace
 
 STATUS_STYLE = {  # status -> (quasar color, label)
@@ -18,7 +19,7 @@ STATUS_STYLE = {  # status -> (quasar color, label)
 }
 PHASE_ICON = {"pending": ("radio_button_unchecked", "text-grey-5"), "running": ("autorenew", "text-primary"),
               "done": ("check_circle", "text-positive"), "failed": ("error", "text-negative"),
-              "stopped": ("pause_circle", "text-orange-8")}
+              "stopped": ("pause_circle", "text-orange-8"), "skipped": ("redo", "text-orange-8")}
 HYPER_FIELDS = [
     ("search_depth", "Search depth", "searcher ⇄ analyser loops per round"),
     ("supervision_depth", "Supervision depth", "orchestrator review cycles"),
@@ -64,7 +65,7 @@ def build_dashboard(ws: Workspace, goto_results) -> None:
     state = {"log_seq": 0, "kb": None, "kb_path": None, "settings": None, "settings_t": 0.0}
 
     def settings_now():
-        if mon.busy and getattr(mon, "active_settings", None) is not None:
+        if getattr(mon, "active_settings", None) is not None and (mon.busy or mode.value == "demo"):
             return mon.active_settings
         if time.time() - state["settings_t"] > 10 or state["settings"] is None:
             try:
@@ -91,10 +92,32 @@ def build_dashboard(ws: Workspace, goto_results) -> None:
     with ui.row().classes("w-full gap-4 items-stretch no-wrap max-lg:flex-wrap"):
         with ui.card().classes("w-[420px] max-lg:w-full").props("flat bordered"):
             ui.label("Start a run").classes("text-lg font-semibold")
-            mode = ui.toggle({"real": "Real run", "demo": "Offline demo"}, value="real").classes("mt-1")
+            mode = ui.toggle({"real": "Explore", "focus": "Focus", "demo": "Offline demo"}, value="real") \
+                .classes("mt-1")
             mode_help = ui.label().classes("text-xs text-grey-7")
 
             resume_sel = ui.select({"": "— new run —"}, value="", label="Resume an unfinished run").classes("w-full")
+            ui.label("Stages to run").classes("text-xs text-grey-7 mt-2")
+            with ui.column().classes("gap-0 -mt-1"):
+                st_disc = ui.checkbox("Find offers", value=True).props("dense").tooltip(
+                    "Explore the web for offers (Explore mode) / read your targets (Focus mode). Unticked on a "
+                    "resume: stop searching and use the offers already found.")
+                st_inv = ui.checkbox("Investigate companies", value=True).props("dense").tooltip(
+                    "Search the web about each company. Unticked: use only what the knowledge base already knows.")
+                st_app = ui.checkbox("Write CV & letters", value=True).props("dense").tooltip(
+                    "Tailoring + recruiter-panel evaluation. Unticked: just find and rank offers.")
+
+            # ---------------------------------------------------------- focus targets
+            with ui.column().classes("w-full gap-1") as focus_box:
+                ui.label("Focus on what you already have (no open exploration):").classes("text-xs text-grey-8")
+                f_urls = ui.textarea("Offer links (one per line)").props("outlined dense autogrow").classes("w-full")
+                f_texts = ui.textarea("Pasted offers (separate two offers with a line ---)") \
+                    .props("outlined dense autogrow").classes("w-full")
+                f_comp = ui.input_chips("Companies", new_value_mode="add-unique").props("dense outlined") \
+                    .classes("w-full")
+                f_saved = ui.select({}, multiple=True, with_input=True, label="Offers already found (knowledge base)") \
+                    .props("use-chips dense outlined").classes("w-full")
+                f_find = ui.switch("Also look for open offers at these companies", value=True).props("dense")
             speed = ui.slider(min=0, max=3, step=0.1, value=0.6).props("label-always").classes("mt-4")
             speed_lbl = ui.label("Demo speed: seconds per fake LLM call").classes("text-xs text-grey-7 -mt-1")
 
@@ -106,7 +129,8 @@ def build_dashboard(ws: Workspace, goto_results) -> None:
                     for key, label, tip in HYPER_FIELDS:
                         hyper_inputs[key] = ui.number(label, min=0, max=100, step=1, format="%d") \
                             .props("dense").tooltip(tip)
-                search_sel = ui.select(["duckduckgo", "tavily", "brave", "serper", "searxng"], label="Web search",
+                search_sel = ui.select(["duckduckgo", "gemini", "tavily", "brave", "serper", "searxng"],
+                                       label="Main web search provider",
                                        value=None).props("dense").classes("w-full")
 
             def load_defaults():
@@ -128,15 +152,29 @@ def build_dashboard(ws: Workspace, goto_results) -> None:
                         opts[r["id"]] = f"{r['id']}  ({r['status']})"
                 resume_sel.options = opts
                 resume_sel.update()
+                saved = {}
+                if kb is not None:
+                    import json as _json
+
+                    for r in kb.query("SELECT key, data, assessment FROM offers ORDER BY last_seen DESC LIMIT 300"):
+                        d, a = _json.loads(r["data"]), _json.loads(r["assessment"] or "{}")
+                        saved[r["key"]] = (f"{d.get('title', '')} @ {d.get('company', '')}"
+                                           + (f" · match {a['match_score']}" if a.get("match_score") is not None
+                                              else ""))
+                f_saved.options = saved
+                f_saved.update()
 
             def on_mode():
-                demo = mode.value == "demo"
+                demo, focus = mode.value == "demo", mode.value == "focus"
                 mode_help.text = ("Fake LLM + fake web, example profile, nothing leaves your laptop. Use it to see "
                                   "how everything works." if demo else
-                                  "Uses your API keys, your profile and your conditions (Settings tab).")
+                                  "Works only on the offers / companies you give below, with your keys and profile."
+                                  if focus else
+                                  "Explores the web for new offers with your API keys, profile and conditions.")
                 speed.set_visibility(demo)
                 speed_lbl.set_visibility(demo)
                 resume_sel.set_visibility(not demo)
+                focus_box.set_visibility(focus)
 
             mode.on_value_change(lambda _: on_mode())
             on_mode()
@@ -145,6 +183,9 @@ def build_dashboard(ws: Workspace, goto_results) -> None:
                 start_btn = ui.button("Start", icon="play_arrow", on_click=lambda: start()).props("unelevated")
                 stop_btn = ui.button("Stop", icon="stop", color="negative", on_click=lambda: stop()) \
                     .props("outline")
+                skip_btn = ui.button("Skip phase", icon="redo", color="orange-8", on_click=lambda: skip_phase()) \
+                    .props("outline").tooltip("Stop the current phase after this step and go on with what was "
+                                              "found (e.g. stop searching, start writing applications)")
                 results_btn = ui.button("Open results", icon="description", on_click=lambda: goto_results(
                     mon.run.get("output"))).props("flat")
             ui.label("Stop takes effect after the current step; the run can be resumed later.") \
@@ -224,26 +265,7 @@ def build_dashboard(ws: Workspace, goto_results) -> None:
                                                     [charts.BLUE, charts.ORANGE], "GB")).classes("w-full h-56")
 
     # ================================================================ quotas
-    with ui.card().classes("w-full mt-3").props("flat bordered"):
-        with ui.row().classes("items-center w-full"):
-            ui.label("API quotas").classes("text-lg font-semibold")
-            ui.label("requests/min are counted by this app; “left today” needs `rpd` in settings.yaml; "
-                     "“provider says” comes from the rate-limit headers the provider returns (Groq, OpenAI, "
-                     "OpenRouter… Gemini sends none).").classes("text-xs text-grey-7")
-        quota_cols = [
-            {"name": "provider", "label": "Provider", "field": "provider", "align": "left"},
-            {"name": "roles", "label": "Used by", "field": "roles", "align": "left"},
-            {"name": "keys", "label": "Keys (cooling / dead)", "field": "keys_txt", "align": "left"},
-            {"name": "rpm", "label": "Requests last min / limit", "field": "rpm_txt", "align": "left"},
-            {"name": "today", "label": "Requests today", "field": "today", "align": "right"},
-            {"name": "tok", "label": "Tokens today", "field": "tok_txt", "align": "right"},
-            {"name": "left", "label": "Left today (rpd)", "field": "left_txt", "align": "left"},
-            {"name": "reported", "label": "Provider says", "field": "reported_txt", "align": "left"},
-        ]
-        quota_table = ui.table(columns=quota_cols, rows=[], row_key="provider").classes("w-full").props(
-            "flat dense wrap-cells")
-        quota_empty = ui.label("No provider has an API key yet: add one in Settings → API keys.") \
-            .classes("text-sm text-grey-7")
+    refresh_quota = build_quota_panel(settings_now, kb_for)
 
     # ================================================================ calls + steps + log
     with ui.row().classes("w-full gap-3 mt-3 items-stretch"):
@@ -287,6 +309,20 @@ def build_dashboard(ws: Workspace, goto_results) -> None:
         provider = search_sel.value
         resume = resume_sel.value or None
         latency = float(speed.value or 0)
+        skip = [st for st, box in (("discovery", st_disc), ("investigation", st_inv), ("applications", st_app))
+                if not box.value]
+        targets = None
+        if mode.value == "focus":
+            from ..models import FocusTargets
+
+            texts = [t.strip() for t in (f_texts.value or "").split("\n---") if t.strip()]
+            targets = FocusTargets(offer_urls=[u.strip() for u in (f_urls.value or "").splitlines() if u.strip()],
+                                   offer_texts=texts, companies=list(f_comp.value or []),
+                                   offer_keys=list(f_saved.value or []), find_company_offers=bool(f_find.value))
+            if targets.empty and not resume:
+                ui.notify("Focus mode: give at least one link, pasted offer, company or saved offer.",
+                          type="negative")
+                return
 
         if demo:
             def target():
@@ -297,10 +333,11 @@ def build_dashboard(ws: Workspace, goto_results) -> None:
                 for k, v in hyper.items():
                     setattr(s.hyper, k, v)
                 s.llm.providers["mock"].simulated_latency = latency
-                s.llm.providers["mock"].rpd = 1000  # lets the quota table show a "left today" in the demo
+                s.llm.limits = {"mock:mock-model": {"rpm": 60, "rpd": 1000}}  # demo values for the quota panel
                 shutil.rmtree(ws.root / "demo_data", ignore_errors=True)
                 mon.active_settings = s
-                return Pipeline(s, TEMPLATES / "master_profile.md", TEMPLATES / "conditions.yaml").run()
+                return Pipeline(s, TEMPLATES / "master_profile.md", TEMPLATES / "conditions.yaml",
+                                skip=skip).run()
         else:
             def target():
                 from ..pipeline.runner import Pipeline
@@ -322,10 +359,10 @@ def build_dashboard(ws: Workspace, goto_results) -> None:
                         "SELECT profile_path, conditions_path FROM runs WHERE id=?", (resume,))
                     if row:
                         profile, conditions = Path(row[0]["profile_path"]), Path(row[0]["conditions_path"])
-                return Pipeline(s, profile, conditions, run_id=resume).run()
+                return Pipeline(s, profile, conditions, run_id=resume, skip=skip, targets=targets).run()
 
         mon.active_settings = None
-        mon.start(target, "demo" if demo else "real")
+        mon.start(target, mode.value)
         log.clear()
         state["log_seq"] = 0
         ui.notify("Run started" + (" (offline demo)" if demo else ""), type="positive")
@@ -334,6 +371,14 @@ def build_dashboard(ws: Workspace, goto_results) -> None:
         if mon.busy:
             mon.stop()
             ui.notify("Stopping after the current step…", type="warning")
+
+    def skip_phase():
+        stage = mon.skip_current()
+        if stage:
+            ui.notify(f"Skipping the rest of '{stage}' after the current step; the run continues with what "
+                      f"was found.", type="warning")
+        else:
+            ui.notify("Nothing to skip right now", type="info")
 
     # ================================================================ refresh loop
     def refresh():
@@ -344,11 +389,13 @@ def build_dashboard(ws: Workspace, goto_results) -> None:
                                                                                                            "grey-6")
         run_badge.text, run_badge.props["color"] = st, color
         run_badge.update()
-        run_id_lbl.text = (f"run {run['id']}" if run["id"] else "") + (" · demo" if run["mode"] == "demo" else "")
+        run_id_lbl.text = (f"run {run['id']}" if run["id"] else "") + (f" · {run['mode']}" if run["mode"] in
+                                                                       ("demo", "focus") else "")
         if run["started"]:
             elapsed_lbl.text = "⏱ " + fmt_dur((run["ended"] or time.time()) - run["started"])
         start_btn.set_enabled(not busy)
         stop_btn.set_enabled(busy)
+        skip_btn.set_enabled(busy and run["phase"] in ("discovery", "investigation", "application"))
         results_btn.set_visibility(st == "done" and bool(run["output"]))
         step_lbl.text = f"step: {run['step']}" if run["step"] and busy else ""
         focus = run["current_application"] and f"Writing application: {run['current_application']}" or \
@@ -440,30 +487,6 @@ def build_dashboard(ws: Workspace, goto_results) -> None:
         for seq, t, text in mon.logs_since(state["log_seq"]):
             log.push(f"{time.strftime('%H:%M:%S', time.localtime(t))}  {text}")
             state["log_seq"] = seq
-
-    def refresh_quota():
-        s = settings_now()
-        if s is None:
-            return
-        rows = mon.quota_rows(s, kb_for(s))
-        for r in rows:
-            r["keys_txt"] = f"{r['keys']}" + (f"  ({r['cooling']} cooling, {r['dead']} dead)"
-                                               if r["cooling"] or r["dead"] else "")
-            r["rpm_txt"] = f"{r['last_min']} / {r['rpm_limit'] or '∞'}"
-            r["tok_txt"] = fmt_int(r["tokens_today"])
-            r["left_txt"] = (f"{r['left_today']} of {r['rpd']}" if r["left_today"] is not None
-                             else "set rpd to see it")
-            rep = r["reported"]
-            parts = []
-            for kind in ("requests", "tokens"):
-                rem, lim = rep.get(f"remaining-{kind}"), rep.get(f"limit-{kind}")
-                if rem is not None:
-                    parts.append(f"{rem}/{lim or '?'} {kind} left" +
-                                 (f" (resets {rep.get(f'reset-{kind}')})" if rep.get(f"reset-{kind}") else ""))
-            r["reported_txt"] = "; ".join(parts) or "—"
-        quota_table.rows = rows
-        quota_table.update()
-        quota_empty.set_visibility(not rows)
 
     load_defaults()
     ui.timer(0.5, refresh)
